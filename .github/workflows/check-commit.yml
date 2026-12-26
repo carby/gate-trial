@@ -1,0 +1,21 @@
+name: check-commit
+on:
+  workflow_call:
+    inputs:
+      mode: {required: true, type: string}
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.mode == 'timeout' && 1 || 6 }}
+    steps:
+      - env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          echo "attempt $GITHUB_RUN_ATTEMPT ref $GITHUB_REF sha $GITHUB_SHA wf $GITHUB_WORKFLOW_REF"
+          case $MODE in
+            timeout) sleep 200 ;;
+            slow) sleep 300 ;;
+            fail) [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] ;;
+          esac

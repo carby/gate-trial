@@ -3,28 +3,58 @@ on:
   workflow_dispatch:
     inputs:
       pr: {required: true}
-      sha: {required: true}
-permissions:
-  contents: read
+      mode: {required: true}
+permissions: {}
 jobs:
-  merge:
+  admit:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: gate
-    env:
-      CLIENT_ID: Iv23li2S2HklxFHR9BvN
-      KEY: ${{ secrets.GATE_APP_KEY }}
-      PR: ${{ inputs.pr }}
-      SHA: ${{ inputs.sha }}
+    timeout-minutes: 3
+    permissions: {contents: read, actions: read, pull-requests: write}
+    outputs:
+      body: ${{ steps.a.outputs.body }}
     steps:
-      - env:
+      - id: a
+        env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/contents/app-token.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > app-token.sh
-      - run: |
-          GH_TOKEN=$(bash app-token.sh); echo "::add-mask::$GH_TOKEN"; export GH_TOKEN
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
-          jq '{merge_method: "squash", sha: env.SHA, commit_title: "\(.title) (#\(.number))", commit_message: .body}' pr.json > body.json
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=gate -f description="trial" --jq .state
-          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="The gate is merging $SHA." --jq .user.login
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" --input body.json
+          echo "number $GITHUB_RUN_NUMBER attempt $GITHUB_RUN_ATTEMPT actor $GITHUB_ACTOR trig $GITHUB_TRIGGERING_ACTOR at $(date -u +%T)"
+          for i in 1 2 3; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gate.yml/runs?per_page=5" --jq '.workflow_runs[]|[.run_number,.run_attempt,.status,.head_branch,.actor.login]|@tsv'; echo --; sleep 2
+          done
+          echo "== activity"
+          gh api "repos/$GITHUB_REPOSITORY/activity?ref=refs/heads/review-gate" --jq '.[]|[.activity_type,.actor.login,.after]|@tsv' || true
+          echo "== compare"
+          gh api "repos/$GITHUB_REPOSITORY/compare/master...review-gate" --jq '[.status,.behind_by]|@tsv'
+          d=$(openssl rand -hex 16)
+          { echo "body<<$d"; gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body; echo "$d"; } >> "$GITHUB_OUTPUT"
+  check:
+    needs: admit
+    permissions: {contents: read}
+    uses: ./.github/workflows/check-commit.yml
+    with:
+      mode: ${{ inputs.mode }}
+  finish:
+    needs: [admit, check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency: finish
+    permissions: {pull-requests: write}
+    steps:
+      - name: plain step (would merge)
+        run: echo "PLAIN STEP RAN attempt $GITHUB_RUN_ATTEMPT"
+      - name: facts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          BODY: ${{ needs.admit.outputs.body }}
+          ADMIT: ${{ needs.admit.result }}
+          CHECK: ${{ needs.check.result }}
+          CANCELLED: ${{ cancelled() }}
+          SUCC: ${{ success() }}
+        run: |
+          t="run $GITHUB_RUN_NUMBER attempt $GITHUB_RUN_ATTEMPT actor $GITHUB_ACTOR trig $GITHUB_TRIGGERING_ACTOR admit=$ADMIT check=$CHECK cancelled=$CANCELLED success=$SUCC"
+          echo "$t"; printf '%s' "$BODY" | od -c | head
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$t" --jq .user.login

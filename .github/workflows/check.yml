@@ -1,0 +1,17 @@
+name: check
+on:
+  push:
+    branches-ignore: [master, review-env]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  check:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - run: sleep 100
