@@ -1,0 +1,12 @@
+name: starter
+on: push
+permissions:
+  actions: write
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: gh workflow run gate.yml -R "$GITHUB_REPOSITORY" --ref master -f pr=8 -f sha=f2107579a9dfa599a67001759db8cc0db140e749
