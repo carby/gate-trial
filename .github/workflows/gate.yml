@@ -1,0 +1,29 @@
+name: gate
+on:
+  workflow_dispatch:
+    inputs:
+      pr: {required: true}
+      sha: {required: true}
+permissions:
+  contents: read
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gate
+    env:
+      CLIENT_ID: Iv23li2S2HklxFHR9BvN
+      KEY: ${{ secrets.GATE_APP_KEY }}
+      PR: ${{ inputs.pr }}
+      SHA: ${{ inputs.sha }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/contents/app-token.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > app-token.sh
+      - run: |
+          GH_TOKEN=$(bash app-token.sh); echo "::add-mask::$GH_TOKEN"; export GH_TOKEN
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
+          jq '{merge_method: "squash", sha: env.SHA, commit_title: "\(.title) (#\(.number))", commit_message: .body}' pr.json > body.json
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=gate -f description="trial" --jq .state
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="The gate is merging $SHA." --jq .user.login
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" --input body.json
