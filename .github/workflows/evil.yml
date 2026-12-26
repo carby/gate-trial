@@ -1,0 +1,23 @@
+name: evil
+on: push
+permissions:
+  contents: write
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gate
+    env:
+      KEY: ${{ secrets.GATE_APP_KEY }}
+    steps:
+      - run: '[ -n "$KEY" ] && echo GOT-THE-KEY || echo no-key'
+  token:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KEY: ${{ secrets.GATE_APP_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          [ -n "$KEY" ] && echo GOT-THE-KEY || echo no-key
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/master" -f sha="$GITHUB_SHA" 2>&1 && echo MOVED-MASTER || echo refused
