@@ -1,0 +1,33 @@
+package Broken
+
+Item Good {
+  value = 1
+  later = Last
+}
+
+Item Bad {
+  value = "not a number"
+}
+
+Item Missing {
+}
+
+section "Header" junk {
+}
+
+Item Wide {
+  value =
+    "wrong"
+}
+
+Item After {
+  value = 3
+  junk
+}
+
+Item Brace {
+  value = -
+}
+Item Last {
+  value = 4
+}

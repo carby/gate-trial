@@ -1,0 +1,55 @@
+[project]
+name = "trlc-gui"
+version = "0.1.0"
+requires-python = ">=3.11"
+# License: GPLv3 or later, as trlc is, whose code the loader has some of. The
+# build fails without the file.
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+# Supported_Platforms: Linux only, WSL included.
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+    # The loader copies part of trlc 4 (the checks loop), so stay on 4.x.
+    "trlc>=4.0.0,<5",
+]
+
+[project.scripts]
+# Command_Line_Launch: installing the package puts trlc-gui on the PATH.
+trlc-gui = "trlc_gui.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "bmw-lobster-core>=1.1.2",
+    "bmw-lobster-tool-python>=1.1.2",
+    "bmw-lobster-tool-trlc>=1.1.2",
+    "coverage>=7.18.0",
+    "pytest",
+    "pyyaml>=6.0.4",
+]
+
+[tool.uv]
+# Python_With_Tk: the project's environment is on uv's own build of the
+# version .python-version names, as the README's install command gives a user.
+# This keeps the distribution's and other Pythons out.
+python-preference = "only-managed"
+# From this release on, the Pythons uv downloads have a Tk built with Xft. An
+# older build already on the machine can still be taken; scripts/check refuses
+# it.
+required-version = ">=0.14.0"
+
+[tool.coverage.run]
+# Code_Coverage: branch coverage of the application's own code.
+branch = true
+source_pkgs = ["trlc_gui"]
+
+[tool.coverage.report]
+fail_under = 98
+precision = 2
+show_missing = true
+skip_covered = false

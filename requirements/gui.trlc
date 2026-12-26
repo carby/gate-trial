@@ -1,0 +1,378 @@
+package TRLC_GUI
+
+section "Loading a project" {
+
+  Requirement Select_Directory {
+    description = "The application shall let the user choose a project directory to load."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+  }
+
+  Requirement Directory_Argument {
+    description = "The application shall accept a project directory as a command-line argument and load it on startup."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Lets the tool be launched directly from a terminal or a script."
+    derived_from = [Select_Directory]
+  }
+
+  Requirement Default_To_Current_Directory {
+    description = "When started without a directory argument, the application shall load the current working directory immediately, without asking the user to choose one."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "The usual workflow is to stand in a project and launch the GUI; the requirement files may be in a subfolder such as requirements/ or directly in the project root, and Discover_Files finds them either way."
+    derived_from = [Select_Directory, Discover_Files]
+  }
+
+  Requirement Discover_Files {
+    description = "The application shall find all .rsl, .trlc and .trlc.md files in the chosen directory and its subdirectories at any depth, without assuming a particular folder name or layout, and shall skip bazel-* directories as the trlc command-line tool does by default."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "These are the files the trlc command-line tool loads from a directory, so the GUI shows the same records."
+    derived_from = [Select_Directory]
+  }
+
+  Requirement Unreadable_Files {
+    description = "If the project directory, a subdirectory or a file in it cannot be read, the application shall report an error diagnostic naming the path, and shall still load every file it can read."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "A missing directory, a permission problem or a file deleted during a load must not stop the load or crash the application."
+    derived_from = [Discover_Files, Partial_Results]
+  }
+
+  Requirement Reload {
+    description = "The application shall let the user reload the current directory to pick up changes made to the files."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Requirements are edited in a text editor while the GUI is open."
+  }
+
+  Requirement Prompt_Reload_On_Change {
+    description = "When a .rsl, .trlc or .trlc.md file in the loaded directory is added, changed or deleted on disk, the application shall show a reload button that stays visible until the user reloads, shall not let the user dismiss it, and shall not reload until the user asks."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Keeps the view from silently going stale while files are edited elsewhere, without resetting the user's selection or scroll position unexpectedly. The button cannot be dismissed, so a stale view always looks stale."
+    derived_from = [Reload, Discover_Files]
+  }
+
+  Requirement Responsive_While_Loading {
+    description = "While a project is loading, the application shall stay responsive, handling user input within 100 ms, show that it is loading, and keep showing the previously loaded project until the new one is ready."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Large projects can take seconds to load and check, and the user should be able to keep reading the old view in the meantime. 100 ms is about where a delay starts to feel sluggish, and a number makes the requirement testable."
+    derived_from = [Reload, Select_Directory]
+  }
+
+  Requirement Latest_Load_Wins {
+    description = "If the user asks to load or reload while a load is running, the application shall start the new load at once and discard the result of the earlier one."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "A running load cannot be cancelled, and the user should always end up seeing what they asked for last, such as a file saved during a long load."
+    derived_from = [Responsive_While_Loading]
+  }
+
+  Requirement Keep_State_On_Reload {
+    description = "When the project is reloaded, the application shall keep the search text, and shall keep the selected record selected if a record with the same fully qualified name still exists. If the search now hides that record, the application shall keep showing its details."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Reloads happen often while editing, and losing the user's place each time would make them disruptive. Editing the selected record can make it stop matching the search, and it should not vanish from view because of that."
+    derived_from = [Reload, Search, Record_Details]
+  }
+
+  Requirement Fresh_State_On_Open {
+    description = "When the user loads a different directory than the one shown, the application shall clear the search text and the selection once the new project is shown."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "A search or selection from another project rarely means anything in the new one. Keep_State_On_Reload covers loading the same directory again."
+    derived_from = [Select_Directory, Keep_State_On_Reload]
+  }
+}
+
+section "Showing requirements" {
+
+  Requirement Record_List {
+    description = "The application shall show every loaded record, grouped by package and section."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    derived_from = [Discover_Files]
+  }
+
+  Requirement Record_Details {
+    description = "When the user selects a record, the application shall show its type, name, source file and line, and the value of every field."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    derived_from = [Record_List]
+  }
+
+  Requirement Clear_Details_On_Group {
+    description = "When the user selects a package or section row in the record list, the application shall clear the record details."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "The details pane shows the selected record. If it keeps showing the record selected before, next to a highlighted section, it looks as if that record belonged to the section. Seen on 2026-12-21: the section Keyboard use selected and TRLC_GUI.Smooth_Fonts, from the section Text, still shown."
+    derived_from = [Record_List, Record_Details]
+  }
+
+  Requirement One_Window {
+    description = "The application shall show the record list, the selected record's details and the diagnostics in one main window, so that all three are visible at the same time at every window size the application allows."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Reviewing a project means reading a record while checking what TRLC reports about it. Separate windows or tabs that show one view at a time would make the user switch back and forth."
+    derived_from = [Record_List, Record_Details, Show_Diagnostics]
+  }
+
+  Requirement Follow_References {
+    description = "The application shall let the user open a record that the selected record references by clicking the reference, and shall first clear the search if the search hides that record."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Tracing links such as derived_from is the main reason to browse requirements."
+    derived_from = [Record_Details]
+  }
+
+  Requirement Unresolved_References {
+    description = "When a reference in the selected record could not be resolved, the application shall show the referenced name marked as unresolved, and shall not let the user follow it."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "References to records that failed to load are common while a project has errors, and the user still needs to see what the record points to."
+    derived_from = [Follow_References, Partial_Results]
+  }
+
+  Requirement Search {
+    description = "The application shall filter the record list to records whose name or field values contain text the user types, ignoring case, and shall keep showing the details of the selected record when the filter hides it."
+    kind        = Kind.Functional
+    priority    = Priority.Could
+    rationale   = "Useful once a project has more than a few dozen records. Refining a search should not make the user lose the record they are reading."
+    derived_from = [Record_List]
+  }
+}
+
+section "Diagnostics" {
+
+  Requirement Show_Diagnostics {
+    description = "The application shall show every error, warning and lint issue that TRLC reports, with its file, line and message, and with its lint category where it has one."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+  }
+
+  Requirement Diagnostic_Counts_In_List {
+    description = "The record list shall show, next to each record, the number of errors and the number of warnings that belong to that record, leaving out a count that is zero, and shall show nothing for a record that has none."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Lets the user see which records need attention while browsing, without reading through the diagnostics."
+    derived_from = [Record_List, Show_Diagnostics]
+  }
+
+  Requirement Unattached_Diagnostics {
+    description = "The application shall show diagnostics that do not belong to any record, such as syntax errors outside a record and errors in .rsl files, and shall mark them as not tied to a record."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "TRLC attaches a diagnostic only to a file location, so some diagnostics have no record; they must still be visible, and often explain why records are missing."
+    derived_from = [Show_Diagnostics]
+  }
+
+  Requirement Checks_Not_Run {
+    description = "When TRLC skips the user-defined checks because of an error in the model, in a requirement file or in a reference, the application shall clearly state that the checks were not run and name the error that caused it."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "TRLC runs no checks at all if any such error exists, so an absence of check messages would otherwise look like every record passed."
+    derived_from = [Show_Diagnostics, Partial_Results]
+  }
+
+  Requirement Record_Checks_Stopped {
+    description = "When a fatal check fails for a record, or a check on it evaluates to null, the application shall indicate on that record that its remaining checks were not run."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "TRLC stops checking a record at that point, so the record may have further problems that are not reported."
+    derived_from = [Checks_Not_Run, Diagnostic_Counts_In_List]
+  }
+
+  Requirement Jump_To_Diagnostic {
+    description = "When the user selects a diagnostic that belongs to a record, the application shall select that record, and shall first clear the search if the search hides that record."
+    kind        = Kind.Functional
+    priority    = Priority.Could
+    rationale   = "Saves searching for the record a warning is about."
+    derived_from = [Show_Diagnostics]
+  }
+
+  Requirement Partial_Results {
+    description = "If TRLC reports errors, the application shall still show every record that could be loaded, and the diagnostics, and shall not crash."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    derived_from = [Show_Diagnostics]
+  }
+}
+
+section "Error handling" {
+
+  Requirement Contain_TRLC_Failures {
+    description = "If the trlc package fails unexpectedly while loading or checking files, including by raising an exception or by trying to exit the process, the application shall keep running, show what was loaded before the failure, report the failure as an internal TRLC error in the diagnostics, and print its stack trace to standard error."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "trlc reports its own internal errors by calling sys.exit, after sending the message to the GUI's message handler rather than to standard error, and it uses assert statements. A trlc bug would otherwise close the GUI with no message anywhere."
+    derived_from = [Partial_Results, Use_TRLC_API]
+  }
+
+  Requirement Missing_Tkinter_Hint {
+    description = "If Tkinter cannot be imported when the trlc-gui command is about to open its window, the command shall print a message to standard error, without a stack trace, and exit with status 1. The message shall give the reason Python reported and the Python installation trlc-gui runs on, say that the Linux distribution's own Python needs the distribution's Tkinter package (python3-tk on Debian) and that on any other Python trlc-gui is to be installed again on the Python that uv provides, and say where to find the installation instructions."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "The Python that uv provides has Tkinter, but Debian and Ubuntu ship theirs without it, and neither pip nor uv can add it, so there the installation succeeds and the first start fails. Users who install from PyPI may never see README.md, and the stack trace that Python prints doesn't say what to do. The message covers both kinds of Python, since the distribution's package does nothing for one built without Tkinter, as one from pyenv or Homebrew can be. The cause is the Python installation, not an error in trlc-gui's own code, so Errors_To_Stderr doesn't apply."
+    derived_from = [Command_Line_Launch, Python_With_Tk]
+  }
+
+  Requirement Missing_Fonts_Hint {
+    description = "If Tk cannot open the window because the machine has no usable font, the trlc-gui command shall print a message to standard error, without a stack trace or Tcl's own, and exit with status 1. The message shall say that no font was found, name the system package that brings fontconfig and a font (fontconfig on Debian), and say where README.md describes the problem."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "A Tk built with Xft takes its fonts from fontconfig, and with none it fails before any window opens, with a long Tcl error that names a 'font engine problem' and not what to install. Seen on 2026-12-24 with uv's Python in fresh containers of Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, and Fedora 45; installing the fontconfig package, which brings a font, fixed it on all six. The distribution's Tkinter package normally brings them along, so its Python rarely has the problem, but uv's Python can't. Every desktop has both, so this is for a bare machine, such as a WSL distribution without a desktop."
+    derived_from = [Command_Line_Launch, Smooth_Fonts, Python_With_Tk]
+  }
+
+  Requirement Errors_To_Stderr {
+    description = "The application shall print the stack trace of every unexpected error in its own code to standard error, and shall keep running if the error happened while handling an event."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "The application is started from a terminal, so standard error is where the user looks, and desktop sessions that start it under systemd send it to the journal. Continuing is the GUI toolkit's default and is safe because the application never modifies files."
+    derived_from = [Command_Line_Launch, Read_Only]
+  }
+
+  Requirement Fatal_Crash_Trace {
+    description = "If the process is stopped by a fatal signal such as a segmentation fault, the application shall print the Python stack trace of every thread to standard error."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Crashes inside the native GUI toolkit bypass Python's exception handling and would otherwise print nothing."
+    derived_from = [Errors_To_Stderr]
+  }
+
+  Requirement Debug_Option {
+    description = "The trlc-gui command shall accept a --debug option that prints detailed log messages to standard error, including the files and records each load found, how long it took, and the location and kind of each diagnostic."
+    kind        = Kind.Functional
+    priority    = Priority.Could
+    rationale   = "Helps diagnose problems that do not crash the application, such as missing records or a slow load."
+    derived_from = [Command_Line_Options, Errors_To_Stderr]
+  }
+}
+
+section "Keyboard use" {
+
+  Requirement Keyboard_Navigation {
+    description = "The application shall let the user reach every function and move through the record list, record details and diagnostics using only the keyboard."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Browsing many requirements is faster without switching to the mouse, and it keeps the tool accessible."
+  }
+
+  Requirement Standard_Shortcuts {
+    description = "The application shall provide these shortcuts: F5 to reload, Ctrl+O to choose a directory, Ctrl+F to focus the search field, Escape to clear the search, Enter to follow the selected reference, and Ctrl+Q to quit."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "These are the keys users already expect from other desktop applications."
+    derived_from = [Keyboard_Navigation, Reload, Select_Directory, Search, Follow_References]
+  }
+}
+
+section "Text" {
+
+  Requirement Smooth_Fonts {
+    description = "On every supported platform, when the Tk it runs on is built with Xft, the application shall draw all its text anti-aliased, in the font that fontconfig gives for sans-serif (fc-match sans-serif), as other desktop applications on the same machine do."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "Text is most of what the window shows, and it is read for long stretches. A Tk built with Xft takes its fonts from fontconfig and draws them smoothly; one without can only draw the X server's bitmap fonts, unsmoothed. Which Python builds have Xft is in Python_With_Tk. fontconfig's sans-serif is the desktop's default, so the text matches the user's other applications."
+    derived_from = [Tkinter_GUI]
+  }
+
+  Requirement Run_Without_Xft {
+    description = "When its Tk is built without Xft but works otherwise, the application shall start and offer every function all the same, with the X server's own fonts, not anti-aliased and only in the sizes the X server has, and shall print nothing about it."
+    kind        = Kind.Functional
+    priority    = Priority.Must
+    rationale   = "Jagged text is a worse trlc-gui, not a broken one, so a Tk without Xft is no reason to refuse to start, or to print anything: README.md says before the install what smooth text needs (Getting_Started_Guide). One such build doesn't work on every machine: on one, uv's CPython 3.13.5 aborts inside libX11 at the first text label, in any program, while the same files work in a container there (seen on 2026-12-24, cause not known). trlc-gui can't catch that; the command that README.md gives for smooth text replaces the build."
+    derived_from = [Smooth_Fonts]
+    verified_without_test = "Demonstration: on a Tk without Xft, a project is opened, a record selected, a link followed and the text zoomed, and standard error is seen to stay empty (test plan, section 4.7, item 7). A test can't do it, since scripts/check refuses a Tk without Xft, which the tests of Smooth_Fonts need."
+  }
+
+  Requirement Zoom_Text {
+    description = "The application shall make all text in its window larger with Ctrl+Plus, smaller with Ctrl+Minus, and the default size again with Ctrl+0, accepting Ctrl+= for Ctrl+Plus and the keypad's plus, minus and 0, and shall keep the record list, the record details and the diagnostics readable together at every size it offers."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Screens differ in size and pixel density, and eyes differ, so no one text size suits every user; Tk doesn't follow the desktop's text scaling. These are the keys browsers and editors use for it. On a US keyboard + is Shift+=, so Ctrl+= counts as Ctrl+Plus; on a Swedish one + has a key of its own. The size isn't kept between runs: Ctrl+Plus or Ctrl+Minus is quick to press again, and keeping it would need a settings file."
+    derived_from = [Keyboard_Navigation, One_Window, Smooth_Fonts]
+  }
+}
+
+section "Constraints" {
+
+  Requirement Read_Only {
+    description = "The application shall never modify any file in the project directory."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+  }
+
+  Requirement Use_TRLC_API {
+    description = "The application shall load and check files using the trlc Python package rather than its own parser."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "Guarantees the GUI agrees with the trlc command-line tool. The trlc command line is no alternative: it has no stable output that another program could read records from. Its only machine-readable output, --debug-api-dump, is a debug aid with no promise of stability, and it leaves out the source locations, types and sections of records and doesn't tie diagnostics to them, all of which the GUI shows."
+  }
+
+  Requirement Python_Project {
+    description = "The application shall be a Python project that runs on CPython 3.11 to 3.14, with its dependencies managed with uv."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "The versions are those python.org supports and trlc installs on (roadmap decision of 2026-12-23): 3.14 is the newest version trlc 4.0.0 installs on, and Supports_Python_3_15 covers the next. The normal install is on one of them, 3.13, which uv provides (Python_With_Tk); the others matter to a user who installs on the system's Python: 3.11 on Debian 12, 3.12 on Ubuntu 24.04, 3.13 on Debian 13. Free-threaded builds are left out: trlc's cvc5 dependency has no wheels for them. The checks run on one version at a time: by default the one the normal install uses, or another that the developer names, until a hosted CI can run them on each."
+  }
+
+  Requirement Minimal_Dependencies {
+    description = "The application shall have no runtime dependencies other than the Python standard library, the trlc package and the packages trlc requires."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "Keeps installation fast and small, and leaves fewer things that can break or need updating."
+    derived_from = [Python_Project, Use_TRLC_API]
+  }
+
+  Requirement Tkinter_GUI {
+    description = "The application shall build its user interface with Tkinter and its themed ttk widgets."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "Tkinter is part of the Python standard library, so it adds no Python package to install. Its tree view and text widget cover the record list and the details with clickable references. Qt was rejected for its install size, and a terminal UI for not being a windowed GUI."
+    derived_from = [Minimal_Dependencies]
+  }
+
+  Requirement Supported_Platforms {
+    description = "The application shall run on Linux, including Linux under WSL on Windows."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "These are the platforms in use. Native Windows and macOS are not supported until a requirement adds them, so tests and paths only need to cover Linux."
+    derived_from = [Python_Project]
+  }
+
+  Requirement Python_With_Tk {
+    description = "Following README.md's normal installation instructions shall install the application on a CPython that uv provides, whose Tkinter comes with it and whose Tk is built with Xft, and shall need no system package for Python or Tkinter. The application shall also run on any other CPython that is of a version Python_Project names, isn't a free-threaded build and has Tkinter, such as a Linux distribution's own with its Tkinter package."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "Smooth_Fonts needs a Tk with Xft. uv's Python builds have such a Tk only since uv 0.14.0. A distribution's own Python needs a system package for Tkinter, an implementation detail users should not have to know of, and can be outside Python_Project's versions, as on Ubuntu 22.04 (3.10) and Fedora 45 (3.15). The Python version can't tell a uv build with Xft from one without, and uv keeps a build it already has. So the instructions ask for uv 0.14.0 or newer and have it bring its Python up to date before the install; a user who skips that gets text that is not smoothed, or with uv's 3.13.5, on some machines, no window (Run_Without_Xft). The system's Python stays supported, for pip in a virtual environment and for those who prefer it; there Missing_Tkinter_Hint helps a user without Tkinter. The choices behind this are in the roadmap decisions of 2026-12-22 to 2026-12-24."
+    derived_from = [Tkinter_GUI, Python_Project, Smooth_Fonts]
+  }
+
+  Requirement Command_Line_Launch {
+    description = "Installing the application shall provide a trlc-gui command that a user can run from a terminal in any directory, without activating a virtual environment or naming a Python interpreter."
+    kind        = Kind.Constraint
+    priority    = Priority.Must
+    rationale   = "The application is distributed as a Python package rather than a compiled binary, but it should start like any other installed program."
+    derived_from = [Python_Project]
+  }
+
+  Requirement Command_Line_Options {
+    description = "The trlc-gui command shall print usage with --help and the versions of trlc-gui and trlc with --version, and shall exit without opening a window in both cases."
+    kind        = Kind.Functional
+    priority    = Priority.Should
+    rationale   = "Lets users check what is installed, and gives the versions to include in bug reports."
+    derived_from = [Command_Line_Launch]
+  }
+
+  Requirement Supports_Python_3_15 {
+    description = "The trlc-gui command shall install and run on CPython 3.15."
+    kind        = Kind.Constraint
+    priority    = Priority.Should
+    rationale   = "Distributions are moving to 3.15: Fedora 45 has it. Until trlc installs on it, trlc-gui can't be installed on the distribution's own Python there, only on the one uv provides (Python_With_Tk). pip and uv may also choose 3.15 when no interpreter is named."
+    derived_from = [Command_Line_Launch]
+  }
+}

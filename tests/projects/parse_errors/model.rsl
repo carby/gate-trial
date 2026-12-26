@@ -1,0 +1,6 @@
+package Broken
+
+type Item {
+  value Integer
+  later optional Item
+}

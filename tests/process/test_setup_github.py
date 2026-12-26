@@ -1,0 +1,834 @@
+"""scripts/setup-github, which gives the GitHub repository its settings
+(Repository_Settings). A mistake in it could leave master unprotected, or
+report settings as matching when they don't.
+
+The script runs against a stand-in gh, alone on its PATH, which hands each
+request to this process. That keeps the repository's settings, answers as
+GitHub does and logs the request. The settings wanted are written out here, not taken from the script, to be
+compared with docs/process/activity-diagrams.md, diagram 6. No network, and
+with a HOME of its own the script can't reach the real login.
+"""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "setup-github"
+REPO = "repos/carby/gate-trial"
+
+# The stand-in only passes the request on and the answer back. Starting Python
+# for each request would take most of the tests' time.
+GH = r'''#!/bin/sh
+here=${0%/*/*}
+body=
+case "$*" in *"--input -") body=$(/bin/cat) ;; esac
+printf '%s\n' "$@" "$body" >"$here/request"
+{ read -r status; read -r error; /bin/cat; } <"$here/reply"
+[ -z "$error" ] || printf '%s\n' "$error" >&2
+exit "$status"
+'''
+
+
+class Answer(Exception):
+    """What the stand-in gh prints and exits with."""
+
+    def __init__(self, status, error="", output=""):
+        self.status, self.error, self.output = status, error, output
+
+
+def response(status, body=None, headers=""):
+    head = (f"HTTP/2.0 {status} Reason\n{headers}"
+            "Content-Type: application/json\r\n\r\n")
+    text = "" if body is None else json.dumps(body)
+    if status >= 300:
+        return Answer(1, f"gh: stand-in says no (HTTP {status})", head + text)
+    return Answer(0, output=head + text)
+
+
+def require(condition):
+    if not condition:
+        raise response(422, {"message": "Invalid request"})
+
+
+def answer(state, method, path, body):
+    """GitHub's answer to one request, raised as an Answer. A request that
+    changes something changes state."""
+    assert path == REPO or path.startswith(REPO + "/"), path
+    what = path[len(REPO) + 1:]
+    rulesets = state["rulesets"]
+
+    def done(status=204, reply=None):
+        raise response(status, reply)
+
+    def check_ruleset(ruleset):
+        require("name" in ruleset and "enforcement" in ruleset)
+        if {"type": "required_linear_history"} in ruleset.get("rules", []):
+            require(state["repository"]["allow_squash_merge"]
+                    or state["repository"]["allow_rebase_merge"])
+
+    if what == "":
+        repository = state["repository"]
+        if method == "PATCH":
+            for name, value in body.pop("security_and_analysis", {}).items():
+                repository["security_and_analysis"][name] = value
+            repository.update(body)
+            done(200, repository)
+        done(200, {**repository, "permissions": {"admin": state["admin"]}})
+    if what == "rulesets?includes_parents=false":
+        done(200, [{"id": r["id"], "name": r["name"]} for r in rulesets])
+    if what == "rulesets" and method == "POST":
+        check_ruleset(body)
+        rulesets.append({"id": 100, **body})
+        done(201, rulesets[-1])
+    if what.startswith("rulesets/"):
+        ruleset, = [r for r in rulesets
+                    if r["id"] == int(what.split("/")[1])]
+        if method == "PUT":
+            check_ruleset(body)
+            ruleset.update(body)
+            done(200, ruleset)
+        done(200, ruleset)
+    if what == "vulnerability-alerts":
+        if method == "PUT":
+            state["alerts"] = True
+            if state["alerts_bring_fixes"]:
+                state["fixes"] = True
+            done()
+        done(204 if state["alerts"] else 404)
+    if what == "automated-security-fixes":
+        if method == "PUT":
+            require(state["alerts"])
+            state["fixes"] = True
+            done()
+        if not (state["fixes"] or state["alerts"]):
+            done(404)
+        done(200, {"enabled": state["fixes"], "paused": False})
+    if what == "private-vulnerability-reporting":
+        if method == "PUT":
+            state["private"] = True
+            done()
+        done(200, {"enabled": state["private"]})
+    if what.startswith("environments/gate"):
+        answer_environment(state, method, what, body)
+
+    key, required = {
+        "actions/permissions/workflow": ("workflow", ()),
+        "actions/permissions": ("actions", ("enabled",)),
+        "actions/permissions/fork-pr-contributor-approval":
+            ("forks", ("approval_policy",)),
+    }[what]
+    if method == "PUT":
+        require(all(name in body for name in required))
+        state[key].update(body)
+        done()
+    done(200, state[key])
+
+
+def answer_environment(state, method, what, body):
+    """The environment gate, its policies and its secrets."""
+    environment = state["environment"]
+    what = what.removeprefix("environments/gate").lstrip("/")
+    if what == "" and method == "PUT":
+        rules = body["deployment_branch_policy"]
+        require(rules["protected_branches"] !=
+                rules["custom_branch_policies"])
+        state["environment"] = {**(environment or {"name": "gate"}), **body}
+        if not rules["custom_branch_policies"]:
+            state["policies"] = []
+        raise response(200, state["environment"])
+    if environment is None:
+        raise response(404)
+    if what == "":
+        raise response(200, environment)
+    if what.startswith("secrets/"):
+        name = what.removeprefix("secrets/")
+        if name not in state["secrets"]:
+            raise response(404)
+        raise response(200, {"name": name})
+
+    rules = environment["deployment_branch_policy"]
+    if not (rules and rules["custom_branch_policies"]):
+        raise response(404)
+    what, _, query = what.partition("?")
+    policies = state["policies"]
+    if method == "DELETE":
+        number = int(what.split("/")[1])
+        policy, = [p for p in policies if p["id"] == number]
+        policies.remove(policy)
+        raise response(204)
+    assert what == "deployment-branch-policies", what
+    if method == "POST":
+        require(body.get("name") and body.get("type") in ("branch", "tag"))
+        policies.append({"id": 200 + len(policies), **body})
+        raise response(200, policies[-1])
+    # One to a page, whatever is asked for, so that a script that reads only
+    # the first page misses the others.
+    page = int(parse_qs(query).get("page", ["1"])[0])
+    link = ""
+    if page < len(policies):
+        link = (f"Link: <https://api.github.com/{REPO}/environments/gate/"
+                f"{what}?per_page=100&page={page + 1}>; rel=\"next\"\r\n")
+    raise response(200, {"total_count": len(policies),
+                         "branch_policies": policies[page - 1:page]}, link)
+
+
+OWNER = {"actor_id": 5, "actor_type": "RepositoryRole",
+         "bypass_mode": "always"}
+APP = {"actor_id": 6410044, "actor_type": "Integration",
+       "bypass_mode": "always"}
+RULESET = {
+    "name": "master",
+    "target": "branch",
+    "enforcement": "active",
+    "conditions": {"ref_name": {"include": ["refs/heads/master"],
+                                "exclude": []}},
+    "bypass_actors": [APP, OWNER],
+    "rules": [{"type": "update"}, {"type": "deletion"},
+              {"type": "non_fast_forward"},
+              {"type": "required_linear_history"}],
+}
+# As it was before the merge gate moved to GitHub.
+EARLIER_RULESET = {
+    **RULESET,
+    "bypass_actors": [OWNER],
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+              {"type": "pull_request", "parameters": {
+                  "required_approving_review_count": 1,
+                  "allowed_merge_methods": ["merge"]}}],
+}
+MASTER_ONLY = {"protected_branches": False, "custom_branch_policies": True}
+MASTER_POLICY = {"id": 11, "name": "master", "type": "branch"}
+ENABLED = {"status": "enabled"}
+DISABLED = {"status": "disabled"}
+
+# A repository with every setting as wanted.
+WANTED = {
+    "logged_in": True,
+    "admin": True,
+    "fail": {},
+    "fail_after_write": False,
+    "ignore": [],
+    "alerts_bring_fixes": False,
+    "repository": {
+        "default_branch": "master",
+        "allow_merge_commit": False,
+        "allow_squash_merge": True,
+        "allow_rebase_merge": False,
+        "allow_update_branch": False,
+        "allow_auto_merge": False,
+        "delete_branch_on_merge": True,
+        "has_issues": True,
+        "has_wiki": False,
+        "has_projects": False,
+        "security_and_analysis": {
+            "secret_scanning": ENABLED,
+            "secret_scanning_push_protection": ENABLED,
+        },
+    },
+    "rulesets": [{"id": 7, "source_type": "Repository", **RULESET}],
+    "alerts": True,
+    "fixes": True,
+    "private": True,
+    "workflow": {"default_workflow_permissions": "read",
+                 "can_approve_pull_request_reviews": False},
+    "actions": {"enabled": True, "allowed_actions": "all",
+                "sha_pinning_required": True},
+    "forks": {"approval_policy": "all_external_contributors"},
+    "environment": {"name": "gate", "deployment_branch_policy": MASTER_ONLY},
+    "policies": [MASTER_POLICY],
+    "secrets": ["GATE_APP_KEY"],
+}
+
+
+def github_defaults():
+    """A new public repository of a user's, as GitHub made it on
+    2026-12-26."""
+    state = copy.deepcopy(WANTED)
+    state["repository"].update(
+        allow_merge_commit=True, allow_squash_merge=True,
+        allow_rebase_merge=True,
+        delete_branch_on_merge=False, has_wiki=True, has_projects=True)
+    state.update(rulesets=[], alerts=False, fixes=False, private=False)
+    state["actions"]["sha_pinning_required"] = False
+    state["forks"]["approval_policy"] = "first_time_contributors"
+    state.update(environment=None, policies=[], secrets=[])
+    return state
+
+
+class GitHub:
+    """The stand-in gh and the repository it stands for, in a directory."""
+
+    def __init__(self, where, state):
+        self.where = where
+        (where / "bin").mkdir()
+        gh = where / "bin" / "gh"
+        gh.write_text(GH)
+        gh.chmod(0o755)
+        os.mkfifo(where / "request")
+        os.mkfifo(where / "reply")
+        self.save(state)
+
+    def save(self, state):
+        self._state = copy.deepcopy(state)
+
+    @property
+    def state(self):
+        return copy.deepcopy(self._state)
+
+    def answer(self, text):
+        """The Answer to what the stand-in gh passed on."""
+        *args, text, _ = text.split("\n")
+        assert args[:5] == ["api", "--hostname", "github.com", "-i", "-X"]
+        assert args[7:] in ([], ["--input", "-"]), args
+        method, path = args[5], args[6]
+        body = json.loads(text) if args[7:] else None
+        written = any(entry[0] != "GET" for entry in self.requests)
+        self.requests.append((method, path, copy.deepcopy(body)))
+        state = self._state
+        if not state["logged_in"]:
+            return Answer(4, "To get started with GitHub CLI, please run:  "
+                          "gh auth login")
+        # "GET rulesets": 500, or "network" for no answer at all. "after"
+        # holds it back until something has been written.
+        request = f"{method} {path.removeprefix(REPO).lstrip('/')}".strip()
+        fault = state["fail"].get(request)
+        written = written or method != "GET"
+        if fault and (written or not state["fail_after_write"]):
+            if fault == "network":
+                return Answer(1, "error connecting to api.github.com")
+            if fault == "garbage":
+                return Answer(0, output="HTTP/2.0 200 OK\n\r\nnot JSON")
+            return response(fault)
+        # A request that is ignored is answered as if it had worked.
+        if request in state["ignore"]:
+            state = copy.deepcopy(state)
+        try:
+            answer(state, method, path, body)
+        except Answer as answered:
+            return answered
+        raise AssertionError(f"no answer to {request}")
+
+    def serve(self):
+        while True:
+            with open(self.where / "request") as file:
+                text = file.read()
+            if text == "stop":
+                return
+            try:
+                reply = self.answer(text)
+            except Exception:
+                self.broken = traceback.format_exc()
+                reply = Answer(70, "the stand-in failed")
+            with open(self.where / "reply", "w", newline="") as file:
+                file.write(f"{reply.status}\n{reply.error}\n{reply.output}")
+
+    def run(self, *args, path=None):
+        """The script's exit status and output, and the writes it tried."""
+        self.requests, self.broken = [], None
+        server = threading.Thread(target=self.serve, daemon=True)
+        server.start()
+        try:
+            done = subprocess.run(
+                [sys.executable, str(SCRIPT), *args], cwd=self.where,
+                env={"PATH": str(path or self.where / "bin"),
+                     "HOME": str(self.where)},
+                capture_output=True, text=True, timeout=60)
+        finally:
+            (self.where / "request").write_text("stop")
+            server.join()
+        assert self.broken is None, self.broken
+        done.writes = [entry for entry in self.requests if entry[0] != "GET"]
+        return done
+
+
+@pytest.fixture
+def github(tmp_path):
+    return GitHub(tmp_path, copy.deepcopy(WANTED))
+
+
+def test_the_script_can_be_run_as_a_command():
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    assert os.access(SCRIPT, os.X_OK)
+    assert SCRIPT.read_text().startswith("#!/usr/bin/env python3\n")
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]])
+def test_nothing_is_written_when_everything_matches(github, args):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    done = github.run(*args)
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0, "All settings match.\n", "")
+    assert done.writes == []
+
+
+def patch(**fields):
+    return [("PATCH", REPO, fields)]
+
+
+def put(path, body=None):
+    return [("PUT", f"{REPO}/{path}", body)]
+
+
+def post(path, body):
+    return [("POST", f"{REPO}/{path}", body)]
+
+
+def delete(number):
+    return [("DELETE", f"{REPO}/environments/gate/"
+             f"deployment-branch-policies/{number}", None)]
+
+
+PUT_RULESET = put("rulesets/7", RULESET)
+PUT_ENVIRONMENT = put("environments/gate",
+                      {"deployment_branch_policy": MASTER_ONLY})
+ADD_MASTER = post("environments/gate/deployment-branch-policies",
+                  {"name": "master", "type": "branch"})
+MAY_USE = "environment gate, what may use it"
+
+
+def in_repository(**fields):
+    return lambda state: state["repository"].update(fields)
+
+
+def in_ruleset(**fields):
+    return lambda state: state["rulesets"][0].update(fields)
+
+
+def in_analysis(name):
+    return lambda state: state["repository"]["security_and_analysis"].update(
+        {name: DISABLED})
+
+
+def under(key, **fields):
+    return lambda state: state[key].update(fields)
+
+
+def switched_off(name):
+    return lambda state: state.update({name: False})
+
+
+def without_rule(kind):
+    return in_ruleset(rules=[rule for rule in RULESET["rules"]
+                             if rule["type"] != kind])
+
+
+def may_use(rules, *policies):
+    return lambda state: state.update(
+        environment={"name": "gate", "deployment_branch_policy": rules},
+        policies=list(policies))
+
+
+def policy(number, name, kind="branch"):
+    return {"id": number, "name": name, "type": kind}
+
+
+def merge_methods():
+    return patch(allow_merge_commit=False, allow_squash_merge=True,
+                 allow_rebase_merge=False)
+
+
+def new_ruleset():
+    return [("POST", f"{REPO}/rulesets", RULESET)]
+
+
+# One setting each: how it differs, its name, and what puts it right.
+CASES = {
+    "no ruleset": (
+        lambda state: state.update(rulesets=[]),
+        "ruleset master", new_ruleset()),
+    "target": (
+        in_ruleset(target="tag"), "ruleset master, target", PUT_RULESET),
+    "disabled": (
+        in_ruleset(enforcement="disabled"),
+        "ruleset master, enforcement", PUT_RULESET),
+    "exclude pattern": (
+        in_ruleset(conditions={"ref_name": {
+            "include": ["refs/heads/master"],
+            "exclude": ["refs/heads/master"]}}),
+        "ruleset master, conditions", PUT_RULESET),
+    "no branch included": (
+        in_ruleset(conditions={"ref_name": {"include": [], "exclude": []}}),
+        "ruleset master, conditions", PUT_RULESET),
+    "another branch included": (
+        in_ruleset(conditions={"ref_name": {
+            "include": ["refs/heads/main"], "exclude": []}}),
+        "ruleset master, conditions", PUT_RULESET),
+    **{name: (in_ruleset(bypass_actors=actors),
+              "ruleset master, bypass_actors", PUT_RULESET)
+       for name, actors in {
+           "no bypass actor": [],
+           "the App is no exception": [OWNER],
+           "the owner is no exception": [APP],
+           "extra bypass actor": [APP, OWNER, {**OWNER, "actor_id": 4}],
+           "another App": [{**APP, "actor_id": 1}, OWNER],
+           "App only by pull request": [
+               {**APP, "bypass_mode": "pull_request"}, OWNER]}.items()},
+    **{f"no rule {kind}": (
+        without_rule(kind), "ruleset master, rules", PUT_RULESET)
+       for kind in ("update", "deletion", "non_fast_forward",
+                    "required_linear_history")},
+    "extra rule": (
+        in_ruleset(rules=RULESET["rules"] + [{"type": "pull_request"}]),
+        "ruleset master, rules", PUT_RULESET),
+    "every branch may use the environment": (
+        may_use(None), MAY_USE, PUT_ENVIRONMENT + ADD_MASTER),
+    "protected branches may use the environment": (
+        may_use({"protected_branches": True,
+                 "custom_branch_policies": False}),
+        MAY_USE, PUT_ENVIRONMENT + ADD_MASTER),
+    "no policy": (may_use(MASTER_ONLY), MAY_USE, ADD_MASTER),
+    "another branch only": (
+        may_use(MASTER_ONLY, policy(12, "main")),
+        MAY_USE, delete(12) + ADD_MASTER),
+    "a tag named master only": (
+        may_use(MASTER_ONLY, policy(12, "master", "tag")),
+        MAY_USE, delete(12) + ADD_MASTER),
+    "another branch too": (
+        may_use(MASTER_ONLY, MASTER_POLICY, policy(12, "*")),
+        MAY_USE, delete(12)),
+    "tags too": (
+        may_use(MASTER_ONLY, MASTER_POLICY, policy(12, "v*", "tag"),
+                policy(13, "master", "tag")),
+        MAY_USE, delete(12) + delete(13)),
+    "default branch": (
+        in_repository(default_branch="main"), "default_branch",
+        patch(default_branch="master")),
+    "merge commits": (
+        in_repository(allow_merge_commit=True), "allow_merge_commit",
+        merge_methods()),
+    "squash": (
+        in_repository(allow_squash_merge=False), "allow_squash_merge",
+        merge_methods()),
+    "rebase": (
+        in_repository(allow_rebase_merge=True), "allow_rebase_merge",
+        merge_methods()),
+    **{name: (in_repository(**{name: not wanted}), name,
+              patch(**{name: wanted}))
+       for name, wanted in {
+           "allow_update_branch": False, "allow_auto_merge": False,
+           "delete_branch_on_merge": True, "has_issues": True,
+           "has_wiki": False, "has_projects": False}.items()},
+    **{name: (in_analysis(name), name,
+              patch(security_and_analysis={name: ENABLED}))
+       for name in ("secret_scanning", "secret_scanning_push_protection")},
+    "alerts": (
+        switched_off("alerts"), "Dependabot alerts",
+        put("vulnerability-alerts")),
+    "security updates": (
+        switched_off("fixes"), "Dependabot security updates",
+        put("automated-security-fixes")),
+    "private reports": (
+        switched_off("private"), "private vulnerability reporting",
+        put("private-vulnerability-reporting")),
+    "token writes": (
+        under("workflow", default_workflow_permissions="write"),
+        "workflow token permissions",
+        put("actions/permissions/workflow", {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False})),
+    "workflows approve": (
+        under("workflow", can_approve_pull_request_reviews=True),
+        "workflows can approve pull requests",
+        put("actions/permissions/workflow", {
+            "default_workflow_permissions": "read",
+            "can_approve_pull_request_reviews": False})),
+    "pinning": (
+        under("actions", sha_pinning_required=False),
+        "actions pinned to a commit hash",
+        put("actions/permissions", {
+            "enabled": True, "allowed_actions": "all",
+            "sha_pinning_required": True})),
+    "forks": (
+        under("forks", approval_policy="first_time_contributors"),
+        "approval of workflows from forks",
+        put("actions/permissions/fork-pr-contributor-approval",
+            {"approval_policy": "all_external_contributors"})),
+}
+
+
+def check_apply_and_apply_again(where, change):
+    where.mkdir()
+    github = GitHub(where, copy.deepcopy(WANTED))
+    state = github.state
+    change(state)
+    github.save(state)
+    return github.run("--check"), github.run(), github.run()
+
+
+@pytest.fixture(scope="module")
+def case_runs(tmp_path_factory):
+    """Each case's three runs. All are run side by side, since one after the
+    other they take most of a minute."""
+    where = tmp_path_factory.mktemp("cases")
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        futures = {
+            case: pool.submit(check_apply_and_apply_again, where / str(number),
+                              CASES[case][0])
+            for number, case in enumerate(CASES)}
+        return {case: future.result() for case, future in futures.items()}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_setting_that_differs_is_named_and_put_right(case_runs, case):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    _, name, writes = CASES[case]
+    checked, done, again = case_runs[case]
+
+    assert checked.returncode == 1, checked.stdout + checked.stderr
+    line, = checked.stdout.splitlines()
+    assert line.startswith(f"{name}: is ") and ", should be " in line
+    assert checked.writes == []
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.writes == writes
+    assert f"changed: {name}\n" in done.stdout
+
+    assert (again.returncode, again.writes) == (0, [])
+
+
+def writes_without_bodies(done):
+    return [(method, path.removeprefix(REPO))
+            for method, path, _ in done.writes]
+
+
+SECRET_LINE = (
+    "secret GATE_APP_KEY in environment gate: is missing, should be present. "
+    "The script can't set it. With the App's private key in key.pem, run: "
+    "gh secret set GATE_APP_KEY --repo carby/gate-trial --env gate < key.pem\n")
+
+
+def test_a_new_repository_is_set_up_with_the_merge_methods_first(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    # lobster-trace: TRLC_GUI_Process.Only_Gate_Changes_Master
+    github.save(github_defaults())
+    done = github.run()
+    # All but the App's key, which only the owner can put there.
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout.endswith(f"still differs: {SECRET_LINE}")
+    assert writes_without_bodies(done) == [
+        ("PATCH", ""),
+        ("POST", "/rulesets"),
+        ("PUT", "/vulnerability-alerts"),
+        ("PUT", "/automated-security-fixes"),
+        ("PUT", "/private-vulnerability-reporting"),
+        ("PUT", "/actions/permissions"),
+        ("PUT", "/actions/permissions/fork-pr-contributor-approval"),
+        ("PUT", "/environments/gate"),
+        ("POST", "/environments/gate/deployment-branch-policies"),
+    ]
+    assert done.writes[1][2] == RULESET
+    assert github.state["repository"] == WANTED["repository"]
+
+    github.save({**github.state, "secrets": ["GATE_APP_KEY"]})
+    assert github.run("--check").returncode == 0
+
+
+def test_the_earlier_settings_are_changed_for_the_hosted_gate(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    # lobster-trace: TRLC_GUI_Process.Only_Gate_Changes_Master
+    state = github.state
+    state["repository"].update(allow_merge_commit=True,
+                               allow_squash_merge=False)
+    state["rulesets"][0].update(EARLIER_RULESET)
+    state.update(environment=None, policies=[], secrets=[])
+    github.save(state)
+
+    checked = github.run("--check")
+    assert checked.returncode == 1
+    assert [line.split(": is ")[0] for line in checked.stdout.splitlines()
+            ] == [
+        "allow_merge_commit", "allow_squash_merge",
+        "ruleset master, bypass_actors", "ruleset master, rules",
+        "environment gate", "secret GATE_APP_KEY in environment gate"]
+    assert "environment gate: is missing, should be present\n" in (
+        checked.stdout)
+    assert checked.writes == []
+
+    done = github.run()
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.writes == (
+        merge_methods() + PUT_RULESET + PUT_ENVIRONMENT + ADD_MASTER)
+    assert "changed: environment gate\n" in done.stdout
+
+
+@pytest.mark.parametrize("secrets", [[], ["ANOTHER_KEY"]])
+def test_a_missing_key_is_named_and_cannot_be_set(github, secrets):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github.state, "secrets": secrets})
+    checked = github.run("--check")
+    assert (checked.returncode, checked.stdout, checked.writes) == (
+        1, SECRET_LINE, [])
+
+    done = github.run()
+    assert (done.returncode, done.writes) == (1, [])
+    assert done.stdout == f"{SECRET_LINE}still differs: {SECRET_LINE}"
+
+
+def test_the_order_of_the_exceptions_is_no_difference(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    state = github.state
+    state["rulesets"][0]["bypass_actors"] = [OWNER, APP]
+    github.save(state)
+    done = github.run("--check")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_security_updates_that_alerts_turned_on_are_left_alone(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github.state, "alerts": False, "fixes": False,
+                 "alerts_bring_fixes": True})
+    done = github.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.writes == put("vulnerability-alerts")
+
+
+def test_parameters_that_github_adds_to_a_rule_are_no_difference(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    state = github.state
+    state["rulesets"][0]["rules"] = [
+        {**rule, "parameters": {"update_allows_fetch_and_merge": False}}
+        for rule in RULESET["rules"]]
+    github.save(state)
+    done = github.run("--check")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_another_ruleset_is_left_alone(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    other = {"id": 3, "name": "tags", "target": "tag",
+             "enforcement": "disabled", "rules": []}
+    github.save({**github.state, "rulesets": [other]})
+    done = github.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.writes == new_ruleset()
+    assert github.state["rulesets"][0] == other
+
+
+@pytest.mark.parametrize("actions", [
+    {"enabled": True, "allowed_actions": "selected"},
+    {"enabled": False},
+])
+def test_whether_and_which_actions_run_is_sent_back(github, actions):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github.state, "actions": {
+        **actions, "sha_pinning_required": False}})
+    done = github.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.writes == put(
+        "actions/permissions", {**actions, "sha_pinning_required": True})
+
+
+def nothing_changed(done, *words):
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert done.writes == []
+    for word in words:
+        assert word in done.stderr
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]])
+def test_without_gh_nothing_is_done(github, tmp_path, args):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    (tmp_path / "empty").mkdir()
+    nothing_changed(github.run(*args, path=tmp_path / "empty"),
+                    "isn't installed")
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]])
+@pytest.mark.parametrize("change, words", [
+    ({"logged_in": False}, "gh auth login"),
+    ({"admin": False}, "admin of repos/carby/gate-trial"),
+])
+def test_a_login_that_cannot_do_it_stops_the_script(
+        github, change, words, args):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github_defaults(), **change})
+    nothing_changed(github.run(*args), words)
+
+
+@pytest.mark.parametrize("args", [["--chek"], ["--che"], ["now"]])
+def test_wrong_usage_stops_the_script(github, args):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save(github_defaults())
+    nothing_changed(github.run(*args), "usage: scripts/setup-github")
+
+
+def test_help_names_the_option(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    done = github.run("--help")
+    assert (done.returncode, done.writes) == (0, [])
+    assert "--check" in done.stdout
+
+
+@pytest.mark.parametrize("request_, fault, words", [
+    ("GET", 500, "GET repos/carby/gate-trial failed with status 500"),
+    ("GET rulesets?includes_parents=false", 403, "status 403"),
+    ("GET rulesets/7", 404, "status 404"),
+    ("GET vulnerability-alerts", "network", "error connecting"),
+    ("GET automated-security-fixes", 500, "status 500"),
+    ("GET private-vulnerability-reporting", 404, "status 404"),
+    ("GET actions/permissions", "garbage", "JSONDecodeError"),
+    ("GET environments/gate", 500, "status 500"),
+    ("GET environments/gate/deployment-branch-policies?per_page=100", 404,
+     "status 404"),
+    ("GET environments/gate/secrets/GATE_APP_KEY", 403, "status 403"),
+])
+def test_a_read_that_fails_is_not_a_difference(github, request_, fault, words):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github.state, "fail": {request_: fault}})
+    nothing_changed(github.run("--check"), words)
+    nothing_changed(github.run(), words)
+
+
+def test_a_write_that_fails_stops_the_script(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github_defaults(), "fail": {"POST rulesets": 422}})
+    done = github.run()
+    assert done.returncode == 1
+    assert ("POST repos/carby/gate-trial/rulesets failed with status 422"
+            in done.stderr)
+    assert "may have taken effect" in done.stderr
+    assert [method for method, _, _ in done.writes] == ["PATCH", "POST"]
+    assert "changed: has_wiki\n" in done.stdout
+    assert "changed: ruleset master" not in done.stdout
+
+
+def test_a_first_write_without_an_answer_may_have_changed_something(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github_defaults(), "fail": {"PATCH": "network"}})
+    done = github.run()
+    assert done.returncode == 1
+    assert "PATCH repos/carby/gate-trial failed" in done.stderr
+    assert "may have taken effect" in done.stderr
+    assert "changed:" not in done.stdout
+
+
+@pytest.mark.parametrize("request_", [
+    "GET automated-security-fixes", "GET private-vulnerability-reporting"])
+def test_a_read_that_fails_after_a_write_exits_1(github, request_):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github_defaults(), "fail": {request_: 500},
+                 "fail_after_write": True})
+    done = github.run()
+    assert done.returncode == 1
+    assert f"{request_.split()[1]} failed with status 500" in done.stderr
+    assert "may have taken effect" in done.stderr
+
+
+def test_a_write_that_does_not_stick_is_reported(github):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    github.save({**github.state, "private": False,
+                 "ignore": ["PUT private-vulnerability-reporting"]})
+    done = github.run()
+    assert done.returncode == 1
+    assert ("still differs: private vulnerability reporting: is false, "
+            "should be true\n") in done.stdout
+    assert "All settings match" not in done.stdout
