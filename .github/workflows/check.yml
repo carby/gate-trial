@@ -1,3 +1,4 @@
+# Rehearsal: a changed workflow.
 # The check pipeline (Check_Pipeline): the newest commit of a branch, or of a
 # pull request from a fork. See docs/process/merge-gate.md.
 name: check
