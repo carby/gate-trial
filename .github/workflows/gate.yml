@@ -52,9 +52,9 @@ jobs:
           BODY: ${{ needs.admit.outputs.body }}
           ADMIT: ${{ needs.admit.result }}
           CHECK: ${{ needs.check.result }}
-          CANCELLED: ${{ cancelled() }}
-          SUCC: ${{ success() }}
         run: |
-          t="run $GITHUB_RUN_NUMBER attempt $GITHUB_RUN_ATTEMPT actor $GITHUB_ACTOR trig $GITHUB_TRIGGERING_ACTOR admit=$ADMIT check=$CHECK cancelled=$CANCELLED success=$SUCC"
+          t="run $GITHUB_RUN_NUMBER attempt $GITHUB_RUN_ATTEMPT actor $GITHUB_ACTOR trig $GITHUB_TRIGGERING_ACTOR admit=$ADMIT check=$CHECK"
           echo "$t"; printf '%s' "$BODY" | od -c | head
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$t" --jq .user.login
+      - if: cancelled()
+        run: echo "CANCELLED IS TRUE"
