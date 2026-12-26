@@ -19,7 +19,8 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/contents/app-token.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > app-token.sh
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/app-token.sh?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > app-token.sh
       - run: |
           GH_TOKEN=$(bash app-token.sh); echo "::add-mask::$GH_TOKEN"; export GH_TOKEN
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
