@@ -1,5 +1,5 @@
 # The merge gate (Hosted_Merge_Gate). Started by hand, from master, for one
-# commit of one pull request. The decisions are in scripts/gate. See
+# commit of one pull request. The decisions are in scripts/hosted-gate. See
 # docs/process/merge-gate.md.
 #
 # Inputs, titles and messages reach a script through env, never through an
@@ -45,11 +45,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
           SHA: ${{ inputs.sha }}
-        run: scripts/gate admit
+        run: scripts/hosted-gate admit
 
   # Runs the pull request's code: a token that can only read, and no secret
   # (Gate_Isolation).
   check:
+    name: gate check
     needs: admit
     if: needs.admit.outputs.admitted == 'true'
     permissions:
@@ -65,8 +66,11 @@ jobs:
     needs: [admit, check]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # Holds the App's key, and only master may use it.
-    environment: gate
+    # Holds the App's key, and only master may use it. Nothing is deployed, so
+    # GitHub isn't to list each merge as a deployment.
+    environment:
+      name: gate
+      deployment: false
     # Never two merges at once (One_Merge_At_A_Time).
     concurrency:
       group: gate-merge
@@ -98,7 +102,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           TITLE: ${{ needs.admit.outputs.title }}
           MESSAGE: ${{ needs.admit.outputs.message }}
-        run: scripts/gate merge
+        run: scripts/hosted-gate merge
 
   report:
     needs: [admit, check, merge]
@@ -124,4 +128,4 @@ jobs:
           MERGE_RESULT: ${{ needs.merge.result }}
           MERGED: ${{ needs.merge.outputs.merged }}
           MERGE_REASON: ${{ needs.merge.outputs.reason }}
-        run: scripts/gate report
+        run: scripts/hosted-gate report
