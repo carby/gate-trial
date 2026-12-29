@@ -157,7 +157,7 @@ def check_query():
     assert "entries { name type object { ...text } }" in text, text
     commits = {"before": state["started_from"],
                "after": state["pulls"]["5"]["head"]["sha"]}
-    variables = {"owner": "carby", "name": "trlc-gui"}
+    variables = {"owner": "carby", "name": "gate-trial"}
     for side, commit in commits.items():
         variables[f"{side}_gui"] = f"{commit}:requirements/gui.trlc"
         variables[f"{side}_items"] = f"{commit}:roadmap/items"

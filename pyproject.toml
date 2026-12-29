@@ -26,8 +26,8 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/carby/trlc-gui"
-Issues = "https://github.com/carby/trlc-gui/issues"
+Repository = "https://github.com/carby/gate-trial"
+Issues = "https://github.com/carby/gate-trial/issues"
 
 [project.scripts]
 # Command_Line_Launch: installing the package puts trlc-gui on the PATH.
