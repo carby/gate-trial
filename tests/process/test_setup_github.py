@@ -87,7 +87,7 @@ def answer(state, method, path, body):
         done(200, [{"id": r["id"], "name": r["name"]} for r in rulesets])
     if what == "rulesets" and method == "POST":
         check_ruleset(body)
-        rulesets.append({"id": 100, **body})
+        rulesets.append({"id": 100 + len(rulesets), **body})
         done(201, rulesets[-1])
     if what.startswith("rulesets/"):
         ruleset, = [r for r in rulesets
@@ -112,6 +112,18 @@ def answer(state, method, path, body):
         if not (state["fixes"] or state["alerts"]):
             done(404)
         done(200, {"enabled": state["fixes"], "paused": False})
+    if what == "immutable-releases":
+        if method == "PUT":
+            assert body is None
+            state["immutable"] = True
+            done()
+        if state["immutable"] is None:
+            done(404)
+        done(200, {"enabled": state["immutable"],
+                   "enforced_by_owner": False})
+    if what.startswith("keys?"):
+        page, link = one_page(state["keys"], what)
+        raise response(200, page, link)
     if what == "private-vulnerability-reporting":
         if method == "PUT":
             state["private"] = True
@@ -121,8 +133,9 @@ def answer(state, method, path, body):
         name = what.removeprefix("actions/secrets/")
         done(200 if name in state["repository_secrets"] else 404,
              {"name": name})
-    if what.startswith("environments/gate"):
-        answer_environment(state, method, what, body)
+    if what.startswith("environments/"):
+        name, _, rest = what.removeprefix("environments/").partition("/")
+        answer_environment(state, method, name, rest, body)
 
     key, required = {
         "actions/permissions/workflow": ("workflow", ()),
@@ -137,33 +150,35 @@ def answer(state, method, path, body):
     done(200, state[key])
 
 
-def answer_environment(state, method, what, body):
-    """The environment gate, its policies and its secrets."""
-    environment = state["environment"]
-    what = what.removeprefix("environments/gate").lstrip("/")
+def answer_environment(state, method, name, what, body):
+    """An environment, its policies and its secrets."""
+    kept = state["environments"].get(name)
+    environment = kept and kept["environment"]
     if what == "" and method == "PUT":
         rules = body["deployment_branch_policy"]
         require(rules["protected_branches"] !=
                 rules["custom_branch_policies"])
-        state["environment"] = {**(environment or {"name": "gate"}), **body}
+        kept = state["environments"].setdefault(
+            name, {"environment": {"name": name}, "policies": []})
+        kept["environment"].update(body)
         if not rules["custom_branch_policies"]:
-            state["policies"] = []
-        raise response(200, state["environment"])
+            kept["policies"] = []
+        raise response(200, kept["environment"])
     if environment is None:
         raise response(404)
     if what == "":
         raise response(200, environment)
     if what.startswith("secrets/"):
-        name = what.removeprefix("secrets/")
-        if name not in state["secrets"]:
+        secret = what.removeprefix("secrets/")
+        if secret not in state["secrets"].get(name, []):
             raise response(404)
-        raise response(200, {"name": name})
+        raise response(200, {"name": secret})
 
     rules = environment["deployment_branch_policy"]
     if not (rules and rules["custom_branch_policies"]):
         raise response(404)
     what, _, query = what.partition("?")
-    policies = state["policies"]
+    policies = kept["policies"]
     if method == "DELETE":
         number = int(what.split("/")[1])
         policy, = [p for p in policies if p["id"] == number]
@@ -174,17 +189,25 @@ def answer_environment(state, method, what, body):
         require(body.get("name") and body.get("type") in ("branch", "tag"))
         policies.append({"id": 200 + len(policies), **body})
         raise response(200, policies[-1])
-    # One to a page, whatever is asked for, so that a script that reads only
-    # the first page misses the others.
+    page, link = one_page(policies, f"environments/{name}/{what}?{query}")
+    raise response(200, {"total_count": len(policies),
+                         "branch_policies": page}, link)
+
+
+def one_page(items, what):
+    """The page that was asked for, and the Link header to the next. One to a
+    page, whatever is asked for, so that a script that reads only the first
+    page misses the others."""
+    path, _, query = what.partition("?")
     page = int(parse_qs(query).get("page", ["1"])[0])
     link = ""
-    if page < len(policies):
-        link = (f"Link: <https://api.github.com/{REPO}/environments/gate/"
-                f"{what}?per_page=100&page={page + 1}>; rel=\"next\"\r\n")
-    raise response(200, {"total_count": len(policies),
-                         "branch_policies": policies[page - 1:page]}, link)
+    if page < len(items):
+        link = (f"Link: <https://api.github.com/{REPO}/{path}"
+                f"?per_page=100&page={page + 1}>; rel=\"next\"\r\n")
+    return items[page - 1:page], link
 
 
+# Role 5 is the admin role, which only the owner has.
 OWNER = {"actor_id": 5, "actor_type": "RepositoryRole",
          "bypass_mode": "always"}
 APP = {"actor_id": 6410044, "actor_type": "Integration",
@@ -195,11 +218,23 @@ RULESET = {
     "enforcement": "active",
     "conditions": {"ref_name": {"include": ["refs/heads/master"],
                                 "exclude": []}},
-    "bypass_actors": [APP, OWNER],
+    "bypass_actors": [APP],
     "rules": [{"type": "update"}, {"type": "deletion"},
               {"type": "non_fast_forward"},
               {"type": "required_linear_history"}],
 }
+DEPLOY_KEY = {"actor_id": None, "actor_type": "DeployKey",
+              "bypass_mode": "always"}
+VERSIONS = {
+    "name": "versions",
+    "target": "tag",
+    "enforcement": "active",
+    "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+    "bypass_actors": [DEPLOY_KEY],
+    "rules": [{"type": "creation"}, {"type": "update"},
+              {"type": "deletion"}],
+}
+KEY = {"id": 31, "title": "release", "read_only": False}
 # As it was before the merge gate moved to GitHub.
 EARLIER_RULESET = {
     **RULESET,
@@ -211,8 +246,16 @@ EARLIER_RULESET = {
 }
 MASTER_ONLY = {"protected_branches": False, "custom_branch_policies": True}
 MASTER_POLICY = {"id": 11, "name": "master", "type": "branch"}
+ENVIRONMENTS = ("gate", "testpypi", "pypi")
 ENABLED = {"status": "enabled"}
 DISABLED = {"status": "disabled"}
+
+
+def environment(name, rules, *policies):
+    """An environment as the stand-in keeps it."""
+    return {"environment": {"name": name, "deployment_branch_policy": rules},
+            "policies": list(policies)}
+
 
 # A repository with every setting as wanted.
 WANTED = {
@@ -238,18 +281,21 @@ WANTED = {
             "secret_scanning_push_protection": ENABLED,
         },
     },
-    "rulesets": [{"id": 7, "source_type": "Repository", **RULESET}],
+    "rulesets": [{"id": 7, "source_type": "Repository", **RULESET},
+                 {"id": 8, "source_type": "Repository", **VERSIONS}],
     "alerts": True,
     "fixes": True,
     "private": True,
+    "immutable": True,
+    "keys": [KEY],
     "workflow": {"default_workflow_permissions": "read",
                  "can_approve_pull_request_reviews": False},
     "actions": {"enabled": True, "allowed_actions": "all",
                 "sha_pinning_required": True},
     "forks": {"approval_policy": "all_external_contributors"},
-    "environment": {"name": "gate", "deployment_branch_policy": MASTER_ONLY},
-    "policies": [MASTER_POLICY],
-    "secrets": ["GATE_APP_KEY"],
+    "environments": {name: environment(name, MASTER_ONLY, MASTER_POLICY)
+                     for name in ENVIRONMENTS},
+    "secrets": {"gate": ["GATE_APP_KEY"], "pypi": ["RELEASE_KEY"]},
     "repository_secrets": [],
 }
 
@@ -262,10 +308,11 @@ def github_defaults():
         allow_merge_commit=True, allow_squash_merge=True,
         allow_rebase_merge=True,
         delete_branch_on_merge=False, has_wiki=True, has_projects=True)
-    state.update(rulesets=[], alerts=False, fixes=False, private=False)
+    state.update(rulesets=[], alerts=False, fixes=False, private=False,
+                 immutable=False, keys=[])
     state["actions"]["sha_pinning_required"] = False
     state["forks"]["approval_policy"] = "first_time_contributors"
-    state.update(environment=None, policies=[], secrets=[])
+    state.update(environments={}, secrets={})
     return state
 
 
@@ -392,11 +439,20 @@ def delete(number):
              f"deployment-branch-policies/{number}", None)]
 
 
+def put_environment(name):
+    return put(f"environments/{name}",
+               {"deployment_branch_policy": MASTER_ONLY})
+
+
+def add_master(name):
+    return post(f"environments/{name}/deployment-branch-policies",
+                {"name": "master", "type": "branch"})
+
+
 PUT_RULESET = put("rulesets/7", RULESET)
-PUT_ENVIRONMENT = put("environments/gate",
-                      {"deployment_branch_policy": MASTER_ONLY})
-ADD_MASTER = post("environments/gate/deployment-branch-policies",
-                  {"name": "master", "type": "branch"})
+PUT_VERSIONS = put("rulesets/8", VERSIONS)
+PUT_ENVIRONMENT = put_environment("gate")
+ADD_MASTER = add_master("gate")
 MAY_USE = "environment gate, what may use it"
 
 
@@ -426,10 +482,22 @@ def without_rule(kind):
                              if rule["type"] != kind])
 
 
-def may_use(rules, *policies):
-    return lambda state: state.update(
-        environment={"name": "gate", "deployment_branch_policy": rules},
-        policies=list(policies))
+def in_versions(**fields):
+    return lambda state: state["rulesets"][1].update(fields)
+
+
+def versions_refs(include, exclude=()):
+    return in_versions(conditions={"ref_name": {
+        "include": include, "exclude": list(exclude)}})
+
+
+def may_use(rules, *policies, name="gate"):
+    return lambda state: state["environments"].update(
+        {name: environment(name, rules, *policies)})
+
+
+def without_environment(name):
+    return lambda state: state["environments"].pop(name)
 
 
 def policy(number, name, kind="branch"):
@@ -441,14 +509,14 @@ def merge_methods():
                  allow_rebase_merge=False)
 
 
-def new_ruleset():
-    return [("POST", f"{REPO}/rulesets", RULESET)]
+def new_ruleset(ruleset=RULESET):
+    return post("rulesets", ruleset)
 
 
 # One setting each: how it differs, its name, and what puts it right.
 CASES = {
     "no ruleset": (
-        lambda state: state.update(rulesets=[]),
+        lambda state: state["rulesets"].pop(0),
         "ruleset master", new_ruleset()),
     "target": (
         in_ruleset(target="tag"), "ruleset master, target", PUT_RULESET),
@@ -471,12 +539,12 @@ CASES = {
               "ruleset master, bypass_actors", PUT_RULESET)
        for name, actors in {
            "no bypass actor": [],
-           "the App is no exception": [OWNER],
-           "the owner is no exception": [APP],
-           "extra bypass actor": [APP, OWNER, {**OWNER, "actor_id": 4}],
-           "another App": [{**APP, "actor_id": 1}, OWNER],
+           "the owner instead of the App": [OWNER],
+           "the owner too": [APP, OWNER],
+           "another role too": [{**OWNER, "actor_id": 4}, APP],
+           "another App": [{**APP, "actor_id": 1}],
            "App only by pull request": [
-               {**APP, "bypass_mode": "pull_request"}, OWNER]}.items()},
+               {**APP, "bypass_mode": "pull_request"}]}.items()},
     **{f"no rule {kind}": (
         without_rule(kind), "ruleset master, rules", PUT_RULESET)
        for kind in ("update", "deletion", "non_fast_forward",
@@ -484,6 +552,38 @@ CASES = {
     "extra rule": (
         in_ruleset(rules=RULESET["rules"] + [{"type": "pull_request"}]),
         "ruleset master, rules", PUT_RULESET),
+    "no ruleset versions": (
+        lambda state: state["rulesets"].pop(1),
+        "ruleset versions", new_ruleset(VERSIONS)),
+    "versions for branches": (
+        in_versions(target="branch"), "ruleset versions, target",
+        PUT_VERSIONS),
+    "versions only evaluated": (
+        in_versions(enforcement="evaluate"), "ruleset versions, enforcement",
+        PUT_VERSIONS),
+    "not every version": (
+        versions_refs(["refs/tags/v0.*"]), "ruleset versions, conditions",
+        PUT_VERSIONS),
+    "a version excluded": (
+        versions_refs(["refs/tags/v*"], ["refs/tags/v1.0.0"]),
+        "ruleset versions, conditions", PUT_VERSIONS),
+    **{name: (in_versions(bypass_actors=actors),
+              "ruleset versions, bypass_actors", PUT_VERSIONS)
+       for name, actors in {
+           "the deploy key can't pass": [],
+           "the owner passes too": [DEPLOY_KEY, OWNER],
+           "the App instead of the key": [APP]}.items()},
+    **{f"versions without rule {kind}": (
+        in_versions(rules=[rule for rule in VERSIONS["rules"]
+                           if rule["type"] != kind]),
+        "ruleset versions, rules", PUT_VERSIONS)
+       for kind in ("creation", "update", "deletion")},
+    "immutable releases off": (
+        switched_off("immutable"), "immutable releases",
+        put("immutable-releases")),
+    "immutable releases not found": (
+        lambda state: state.update(immutable=None), "immutable releases",
+        put("immutable-releases")),
     "every branch may use the environment": (
         may_use(None), MAY_USE, PUT_ENVIRONMENT + ADD_MASTER),
     "protected branches may use the environment": (
@@ -504,6 +604,13 @@ CASES = {
         may_use(MASTER_ONLY, MASTER_POLICY, policy(12, "v*", "tag"),
                 policy(13, "master", "tag")),
         MAY_USE, delete(12) + delete(13)),
+    "no environment testpypi": (
+        without_environment("testpypi"), "environment testpypi",
+        put_environment("testpypi") + add_master("testpypi")),
+    **{f"every branch may use {name}": (
+        may_use(None, name=name), f"environment {name}, what may use it",
+        put_environment(name) + add_master(name))
+       for name in ("testpypi", "pypi")},
     "default branch": (
         in_repository(default_branch="main"), "default_branch",
         patch(default_branch="master")),
@@ -609,6 +716,20 @@ SECRET_LINE = (
     "secret GATE_APP_KEY in environment gate: is missing, should be present. "
     "The script can't set it. With the App's private key in key.pem, run: "
     "gh secret set GATE_APP_KEY --repo carby/gate-trial --env gate < key.pem\n")
+NEW_KEY = (
+    "delete each deploy key there is (gh repo deploy-key list --repo "
+    "carby/gate-trial, then gh repo deploy-key delete ID --repo "
+    "carby/gate-trial), and in a new, empty directory outside the checkout run: "
+    "ssh-keygen -q -t ed25519 "
+    "-N '' -C release -f release_key && gh repo deploy-key add "
+    "release_key.pub --repo carby/gate-trial --allow-write --title release && "
+    "gh secret set RELEASE_KEY --repo carby/gate-trial --env pypi < "
+    "release_key; rm release_key release_key.pub")
+MAKE_KEY = f"The script can't set it. To make it, {NEW_KEY}\n"
+NO_KEY_LINE = f'deploy keys: is [], should be ["can write"]. {MAKE_KEY}'
+NO_RELEASE_SECRET_LINE = (
+    "secret RELEASE_KEY in environment pypi: is missing, should be present. "
+    f"{MAKE_KEY}")
 
 
 def test_a_new_repository_is_set_up_with_the_merge_methods_first(github):
@@ -616,24 +737,34 @@ def test_a_new_repository_is_set_up_with_the_merge_methods_first(github):
     # lobster-trace: TRLC_GUI_Process.Only_Gate_Changes_Master
     github.save(github_defaults())
     done = github.run()
-    # All but the App's key, which only the owner can put there.
+    # All but the keys, which only the owner can make and put there.
+    by_hand = [SECRET_LINE, NO_KEY_LINE, NO_RELEASE_SECRET_LINE]
     assert done.returncode == 1, done.stdout + done.stderr
-    assert done.stdout.endswith(f"still differs: {SECRET_LINE}")
+    assert done.stdout.endswith(
+        "".join(f"still differs: {line}" for line in by_hand))
     assert writes_without_bodies(done) == [
         ("PATCH", ""),
+        ("POST", "/rulesets"),
         ("POST", "/rulesets"),
         ("PUT", "/vulnerability-alerts"),
         ("PUT", "/automated-security-fixes"),
         ("PUT", "/private-vulnerability-reporting"),
+        ("PUT", "/immutable-releases"),
         ("PUT", "/actions/permissions"),
         ("PUT", "/actions/permissions/fork-pr-contributor-approval"),
         ("PUT", "/environments/gate"),
         ("POST", "/environments/gate/deployment-branch-policies"),
+        ("PUT", "/environments/testpypi"),
+        ("POST", "/environments/testpypi/deployment-branch-policies"),
+        ("PUT", "/environments/pypi"),
+        ("POST", "/environments/pypi/deployment-branch-policies"),
     ]
-    assert done.writes[1][2] == RULESET
+    assert [body for _, _, body in done.writes[1:3]] == [RULESET, VERSIONS]
     assert github.state["repository"] == WANTED["repository"]
+    assert sorted(github.state["environments"]) == sorted(ENVIRONMENTS)
 
-    github.save({**github.state, "secrets": ["GATE_APP_KEY"]})
+    github.save({**github.state, "secrets": WANTED["secrets"],
+                 "keys": [KEY]})
     assert github.run("--check").returncode == 0
 
 
@@ -644,7 +775,8 @@ def test_the_earlier_settings_are_changed_for_the_hosted_gate(github):
     state["repository"].update(allow_merge_commit=True,
                                allow_squash_merge=False)
     state["rulesets"][0].update(EARLIER_RULESET)
-    state.update(environment=None, policies=[], secrets=[])
+    del state["environments"]["gate"]
+    del state["secrets"]["gate"]
     github.save(state)
 
     checked = github.run("--check")
@@ -666,35 +798,103 @@ def test_the_earlier_settings_are_changed_for_the_hosted_gate(github):
 
 
 @pytest.mark.parametrize("secrets", [[], ["ANOTHER_KEY"]])
-def test_a_missing_key_is_named_and_cannot_be_set(github, secrets):
+@pytest.mark.parametrize("name, line", [
+    ("gate", SECRET_LINE), ("pypi", NO_RELEASE_SECRET_LINE)])
+def test_a_missing_key_is_named_and_cannot_be_set(
+        github, secrets, name, line):
     # lobster-trace: TRLC_GUI_Process.Repository_Settings
-    github.save({**github.state, "secrets": secrets})
+    state = github.state
+    state["secrets"][name] = secrets
+    github.save(state)
     checked = github.run("--check")
     assert (checked.returncode, checked.stdout, checked.writes) == (
-        1, SECRET_LINE, [])
+        1, line, [])
 
     done = github.run()
     assert (done.returncode, done.writes) == (1, [])
-    assert done.stdout == f"{SECRET_LINE}still differs: {SECRET_LINE}"
+    assert done.stdout == f"{line}still differs: {line}"
 
 
-def test_a_key_that_every_branch_can_read_is_named(github):
-    # lobster-trace: TRLC_GUI_Process.Repository_Settings
-    # lobster-trace: TRLC_GUI_Process.Gate_Isolation
-    github.save({**github.state, "repository_secrets": ["GATE_APP_KEY"]})
-    for args in [], ["--check"]:
-        done = github.run(*args)
-        assert (done.returncode, done.writes) == (1, [])
-        assert ("secret GATE_APP_KEY outside the environment: is true, "
-                "should be false. ") in done.stdout
-        assert "gh secret delete GATE_APP_KEY --repo carby/gate-trial" in (
-            done.stdout)
-
-
-def test_the_order_of_the_exceptions_is_no_difference(github):
+def test_a_missing_environment_pypi_is_made_without_its_key(github):
     # lobster-trace: TRLC_GUI_Process.Repository_Settings
     state = github.state
-    state["rulesets"][0]["bypass_actors"] = [OWNER, APP]
+    del state["environments"]["pypi"], state["secrets"]["pypi"]
+    github.save(state)
+    done = github.run()
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.writes == put_environment("pypi") + add_master("pypi")
+    assert done.stdout.endswith(f"still differs: {NO_RELEASE_SECRET_LINE}")
+
+
+@pytest.mark.parametrize("keys, found", [
+    ([], "[]"),
+    ([{**KEY, "read_only": True}], '["read only"]'),
+    ([KEY, {**KEY, "id": 32}], '["can write", "can write"]'),
+    ([KEY, {**KEY, "id": 32, "read_only": True}],
+     '["can write", "read only"]'),
+], ids=["none", "read only", "a second", "a second that only reads"])
+def test_anything_but_one_deploy_key_that_can_write_is_named(
+        github, keys, found):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    github.save({**github.state, "keys": keys})
+    line = f'deploy keys: is {found}, should be ["can write"]. {MAKE_KEY}'
+    checked = github.run("--check")
+    assert (checked.returncode, checked.stdout, checked.writes) == (
+        1, line, [])
+
+    done = github.run()
+    assert (done.returncode, done.writes) == (1, [])
+    assert done.stdout == f"{line}still differs: {line}"
+
+
+def in_repository_secrets(name):
+    return lambda state: state["repository_secrets"].append(name)
+
+
+def in_environment_secrets(environment, name):
+    return lambda state: state["secrets"].setdefault(environment, []).append(
+        name)
+
+
+@pytest.mark.parametrize("change, line", [
+    (in_repository_secrets("GATE_APP_KEY"),
+     "secret GATE_APP_KEY outside the environment: is true, should be false. "
+     "Workflows on every branch can read it there. Run: gh secret delete "
+     "GATE_APP_KEY --repo carby/gate-trial, and give the App a new key\n"),
+    (in_repository_secrets("RELEASE_KEY"),
+     "secret RELEASE_KEY outside the environment: is true, should be false. "
+     "Workflows on every branch can read it there. Run: gh secret delete "
+     f"RELEASE_KEY --repo carby/gate-trial. Then {NEW_KEY}\n"),
+    *((in_environment_secrets(name, "RELEASE_KEY"),
+       f"secret RELEASE_KEY in environment {name}: is true, should be false. "
+       "Only environment pypi may have it. Run: gh secret delete RELEASE_KEY "
+       f"--repo carby/gate-trial --env {name}. Then {NEW_KEY}\n")
+      for name in ("gate", "testpypi")),
+], ids=["app key", "release key", "release key in gate",
+        "release key in testpypi"])
+def test_a_key_that_others_can_read_is_named(github, change, line):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    state = github.state
+    change(state)
+    github.save(state)
+    checked = github.run("--check")
+    assert (checked.returncode, checked.stdout, checked.writes) == (
+        1, line, [])
+
+    done = github.run()
+    assert (done.returncode, done.writes) == (1, [])
+    assert done.stdout == f"{line}still differs: {line}"
+
+
+@pytest.mark.parametrize("actor", [
+    DEPLOY_KEY, {"actor_type": "DeployKey", "bypass_mode": "always"}])
+def test_the_deploy_keys_null_id_may_be_left_out(github, actor):
+    # lobster-trace: TRLC_GUI_Process.Repository_Settings
+    state = github.state
+    state["rulesets"][1]["bypass_actors"] = [actor]
     github.save(state)
     done = github.run("--check")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -727,7 +927,7 @@ def test_another_ruleset_is_left_alone(github):
     github.save({**github.state, "rulesets": [other]})
     done = github.run()
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.writes == new_ruleset()
+    assert done.writes == new_ruleset() + new_ruleset(VERSIONS)
     assert github.state["rulesets"][0] == other
 
 
@@ -798,6 +998,12 @@ def test_help_names_the_option(github):
     ("GET environments/gate/deployment-branch-policies?per_page=100", 404,
      "status 404"),
     ("GET environments/gate/secrets/GATE_APP_KEY", 403, "status 403"),
+    ("GET rulesets/8", 500, "status 500"),
+    ("GET immutable-releases", 403, "status 403"),
+    ("GET keys?per_page=100", 404, "status 404"),
+    ("GET environments/pypi/secrets/RELEASE_KEY", 403, "status 403"),
+    ("GET actions/secrets/RELEASE_KEY", 403, "status 403"),
+    ("GET environments/testpypi/secrets/RELEASE_KEY", 500, "status 500"),
 ])
 def test_a_read_that_fails_is_not_a_difference(github, request_, fault, words):
     # lobster-trace: TRLC_GUI_Process.Repository_Settings

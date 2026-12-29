@@ -1,9 +1,9 @@
-"""The GitHub workflows of the two pipelines (docs/process/merge-gate.md).
+"""The GitHub workflows (docs/process/merge-gate.md and delivery.md).
 
-They decide what may change master and who holds which login, and only
-GitHub runs them, so what matters in them is held here, as read from the
-YAML. Much of it is held exactly: a change to the gate should have to change
-a test too.
+They decide what may change master, what is uploaded and who holds which
+login, and only GitHub runs them, so what matters in them is held here, as
+read from the YAML. Much of it is held exactly: a change to the gate or to
+the delivery should have to change a test too.
 """
 
 import re
@@ -16,12 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 GITHUB = ROOT / ".github"
 WORKFLOWS = GITHUB / "workflows"
 
-NAMES = ("check-commit.yml", "check.yml", "gate.yml")
+NAMES = ("check-commit.yml", "check.yml", "delivery.yml", "gate.yml")
 CHECK_COMMIT = "./.github/workflows/check-commit.yml"
 
 CHECKOUT = "actions/checkout"
 APP_TOKEN = "actions/create-github-app-token"
 SETUP_UV = "astral-sh/setup-uv"
+UPLOAD = "actions/upload-artifact"
+DOWNLOAD = "actions/download-artifact"
 
 
 class Loader(yaml.SafeLoader):
@@ -92,6 +94,19 @@ def expression(text):
     return "${{ " + text + " }}"
 
 
+def delivery_job(name):
+    return workflow("delivery.yml")["jobs"][name]
+
+
+def whole_steps(job):
+    """A delivery job's steps, each uses without its version.
+
+    The general test holds the hash, so that Dependabot's updates pass.
+    """
+    return [step | {"uses": action(step)} if "uses" in step else step
+            for step in delivery_job(job)["steps"]]
+
+
 def gate_job(name):
     return workflow("gate.yml")["jobs"][name]
 
@@ -121,11 +136,15 @@ def test_the_workflows_have_only_the_expected_keys_and_jobs():
     assert set(workflow("check-commit.yml")) == {
         "name", "on", "permissions", "jobs"}
     assert set(workflow("check.yml")) == {
-        "name", "on", "permissions", "concurrency", "jobs"}
+        "name", "run-name", "on", "permissions", "concurrency", "jobs"}
+    assert set(workflow("delivery.yml")) == {
+        "name", "run-name", "on", "permissions", "concurrency", "jobs"}
     assert set(workflow("gate.yml")) == {
         "name", "run-name", "on", "permissions", "jobs"}
     assert set(workflow("check-commit.yml")["jobs"]) == {"check"}
     assert set(workflow("check.yml")["jobs"]) == {"check"}
+    assert set(workflow("delivery.yml")["jobs"]) == {
+        "plan", "build", "tag", "pypi", "github", "build-trial", "testpypi"}
     assert set(workflow("gate.yml")["jobs"]) == {
         "admit", "check", "merge", "report"}
 
@@ -137,11 +156,21 @@ def test_the_jobs_have_only_the_expected_keys():
     # secrets for a called workflow, and no container or strategy.
     runs = {"runs-on", "timeout-minutes", "steps"}
     assert {key: set(body) for key, body in all_jobs().items()} == {
-        ("check-commit.yml", "check"): runs,
-        ("check.yml", "check"): {"if", "uses", "with"},
+        ("check-commit.yml", "check"): runs | {"name"},
+        ("check.yml", "check"): {"name", "if", "uses", "with"},
+        ("delivery.yml", "plan"): runs | {"if", "permissions", "outputs"},
+        ("delivery.yml", "build"): runs | {"needs", "if", "permissions"},
+        ("delivery.yml", "tag"): runs | {
+            "needs", "environment", "permissions"},
+        ("delivery.yml", "pypi"): runs | {
+            "needs", "environment", "permissions"},
+        ("delivery.yml", "github"): runs | {"needs", "permissions"},
+        ("delivery.yml", "build-trial"): runs | {"if", "permissions"},
+        ("delivery.yml", "testpypi"): runs | {
+            "needs", "if", "environment", "permissions"},
         ("gate.yml", "admit"): runs | {"permissions", "outputs"},
         ("gate.yml", "check"): {
-            "needs", "if", "permissions", "uses", "with"},
+            "name", "needs", "if", "permissions", "uses", "with"},
         ("gate.yml", "merge"): runs | {
             "needs", "environment", "concurrency", "permissions", "outputs"},
         ("gate.yml", "report"): runs | {"needs", "if", "permissions"},
@@ -160,6 +189,24 @@ def test_the_check_pipeline_runs_on_branches_and_pull_requests():
     }
 
 
+def test_the_names_tell_the_two_checks_apart():
+    # lobster-trace: TRLC_GUI_Process.Check_Pipeline
+    # lobster-trace: TRLC_GUI_Process.Hosted_Merge_Gate
+    assert workflow("check.yml")["name"] == "pull request check"
+    assert {key: body["name"] for key, body in all_jobs().items()
+            if "name" in body} == {
+        ("check.yml", "check"): "pull request check",
+        ("gate.yml", "check"): "gate check",
+        ("check-commit.yml", "check"): "run",
+    }
+    # Of the two runs for a branch with a pull request, the one that is
+    # skipped says so.
+    assert workflow("check.yml")["run-name"] == expression(
+        "github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository "
+        "&& 'nothing to do, checked when pushed' || ''")
+
+
 def test_the_gate_is_only_started_by_hand():
     # lobster-trace: TRLC_GUI_Process.Hosted_Merge_Gate
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
@@ -172,12 +219,14 @@ def test_the_gate_is_only_started_by_hand():
     assert {name: {k: v for k, v in spec.items() if k != "description"}
             for name, spec in inputs.items()} == {"pr": text, "sha": text}
     run_name = workflow("gate.yml")["run-name"]
-    assert expression("inputs.pr") in run_name
-    assert expression("inputs.sha") in run_name
+    # scripts/merge looks for this name.
+    assert run_name == (f"gate pull request {expression('inputs.pr')} at "
+                        f"{expression('inputs.sha')}")
 
 
 def test_the_checks_of_a_commit_are_only_called_by_a_workflow():
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    # lobster-trace: TRLC_GUI_Process.Skip_Unaffected_Tests
     on = workflow("check-commit.yml")["on"]
     assert set(on) == {"workflow_call"}
     assert set(on["workflow_call"]) == {"inputs"}
@@ -185,6 +234,7 @@ def test_the_checks_of_a_commit_are_only_called_by_a_workflow():
     assert {name: {k: v for k, v in spec.items() if k != "description"}
             for name, spec in inputs.items()} == {
         "commit": {"required": True, "type": "string"},
+        "since": {"required": True, "type": "string"},
         "masters-check": {"type": "boolean", "default": False},
     }
 
@@ -194,12 +244,20 @@ def test_every_job_has_exactly_its_permissions():
     read = {"contents": "read"}
     workflows = {name: workflow(name)["permissions"] for name in NAMES}
     assert workflows == {
-        "check-commit.yml": read, "check.yml": read, "gate.yml": {}}
+        "check-commit.yml": read, "check.yml": read, "delivery.yml": {},
+        "gate.yml": {}}
     # None: the workflow's own, above.
     assert {key: body.get("permissions")
             for key, body in all_jobs().items()} == {
         ("check-commit.yml", "check"): None,
         ("check.yml", "check"): None,
+        ("delivery.yml", "plan"): read,
+        ("delivery.yml", "build"): read,
+        ("delivery.yml", "tag"): read,
+        ("delivery.yml", "pypi"): {"id-token": "write"},
+        ("delivery.yml", "github"): {"contents": "write"},
+        ("delivery.yml", "build-trial"): read,
+        ("delivery.yml", "testpypi"): {"id-token": "write"},
         ("gate.yml", "admit"): {
             "contents": "read", "actions": "read", "pull-requests": "write"},
         ("gate.yml", "check"): read,
@@ -210,16 +268,29 @@ def test_every_job_has_exactly_its_permissions():
     }
 
 
+def test_only_the_job_that_releases_on_github_can_write_contents():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    assert [key for key, body in all_jobs().items()
+            if body.get("permissions", {}).get("contents") == "write"] == [
+        ("delivery.yml", "github")]
+
+
 def test_only_the_job_that_merges_can_get_the_key():
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
     environments = [key for key, body in all_jobs().items()
                     if "environment" in body]
-    assert environments == [("gate.yml", "merge")]
-    assert gate_job("merge")["environment"] == "gate"
+    # testpypi's has no secret, and pypi's has the one for version tags.
+    assert environments == [
+        ("delivery.yml", "tag"), ("delivery.yml", "pypi"),
+        ("delivery.yml", "testpypi"), ("gate.yml", "merge")]
+    assert gate_job("merge")["environment"] == {
+        "name": "gate", "deployment": False}
     # Named once in all the workflows, in the step that signs in as the App.
     named = [text for name in NAMES for text in strings(workflow(name))
              if re.search(r"\bsecrets\b", text)]
-    assert named == [expression("secrets.GATE_APP_KEY")]
+    assert named == [expression("secrets.RELEASE_KEY"),
+                     expression("secrets.GATE_APP_KEY")]
     [app] = [s for s in gate_job("merge")["steps"] if action(s) == APP_TOKEN]
     assert app["with"] == {
         "client-id": "Iv23li2S2HklxFHR9BvN",
@@ -253,12 +324,16 @@ def test_the_commits_code_runs_with_a_token_that_only_reads():
 def test_no_checkout_leaves_git_a_login():
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
     checkouts = [s for s in all_steps() if action(s) == CHECKOUT]
-    assert len(checkouts) == 5
+    assert len(checkouts) == 9
+    # All of the history only where the release is planned and tagged.
+    whole = [s for job in ("plan", "tag") for s in delivery_job(job)["steps"]
+             if action(s) == CHECKOUT]
     for step in checkouts:
         assert step["with"]["persist-credentials"] is False, step
         assert set(step["with"]) <= {
             "ref", "path", "fetch-depth", "persist-credentials"}, step
-        assert step["with"].get("fetch-depth", 1) == 1
+        depth = 0 if step in whole else 1
+        assert step["with"].get("fetch-depth", 1) == depth, step
 
 
 def test_the_jobs_that_decide_run_only_what_is_on_master():
@@ -272,7 +347,7 @@ def test_the_jobs_that_decide_run_only_what_is_on_master():
         assert steps[0]["with"] == {
             "ref": expression("github.sha"), "persist-credentials": False}
         assert all("if" not in step for step in steps), job
-        assert gate_step(job)["run"] == f"scripts/gate {job}"
+        assert gate_step(job)["run"] == f"scripts/hosted-gate {job}"
 
 
 def test_nothing_is_cached():
@@ -280,9 +355,10 @@ def test_nothing_is_cached():
     # What a gate run caches could be read by every later run, and uv's
     # action has a cache on by default.
     setups = [s for s in all_steps() if action(s) == SETUP_UV]
-    assert len(setups) == 1
-    assert setups[0]["with"]["enable-cache"] is False
-    assert set(setups[0]["with"]) == {"version", "enable-cache"}
+    assert len(setups) == 5
+    for setup in setups:
+        assert setup["with"]["enable-cache"] is False, setup
+        assert set(setup["with"]) == {"version", "enable-cache"}, setup
     for name in NAMES:
         for text in strings(workflow(name)):
             assert "actions/cache" not in text, name
@@ -297,7 +373,11 @@ def test_actions_of_others_are_pinned_to_a_commit():
     used += [step["uses"] for step in all_steps() if "uses" in step]
     others = [uses for uses in used if not uses.startswith("./")]
     assert {uses.split("@")[0] for uses in others} == {
-        CHECKOUT, APP_TOKEN, SETUP_UV}
+        CHECKOUT, APP_TOKEN, SETUP_UV, UPLOAD, DOWNLOAD}
+    # What passes files between jobs is for the delivery alone.
+    assert {name for (name, _), body in all_jobs().items()
+            for step in body.get("steps", [])
+            if action(step) in (UPLOAD, DOWNLOAD)} == {"delivery.yml"}
     for uses in others:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", uses), uses
     assert set(used) - set(others) == {CHECK_COMMIT}
@@ -329,14 +409,20 @@ def test_no_script_has_an_expression_in_it():
 def test_the_pipeline_and_the_gate_run_the_same_checks():
     # lobster-trace: TRLC_GUI_Process.Check_Pipeline
     # lobster-trace: TRLC_GUI_Process.Hosted_Merge_Gate
+    # lobster-trace: TRLC_GUI_Process.Skip_Unaffected_Tests
     pipeline = workflow("check.yml")["jobs"]["check"]
     assert pipeline["uses"] == CHECK_COMMIT
     assert gate_job("check")["uses"] == CHECK_COMMIT
     # The gate with master's scripts/check, the pipeline with the commit's.
+    # Each compares with master's tip. In a push, github.sha is the pushed
+    # commit, so only the gate, started from master, may give it.
     assert gate_job("check")["with"] == {
-        "commit": expression("inputs.sha"), "masters-check": True}
-    assert pipeline["with"] == {"commit": expression(
-        "github.event.pull_request.head.sha || github.sha")}
+        "commit": expression("inputs.sha"),
+        "since": expression("github.sha"), "masters-check": True}
+    assert pipeline["with"] == {
+        "commit": expression(
+            "github.event.pull_request.head.sha || github.sha"),
+        "since": "refs/heads/master"}
 
 
 def test_the_pipeline_checks_a_pull_request_only_from_a_fork():
@@ -360,6 +446,7 @@ def test_the_checks_are_scripts_check_and_what_it_needs():
     # lobster-trace: TRLC_GUI_Process.Check_Pipeline
     # lobster-trace: TRLC_GUI_Process.Hosted_Merge_Gate
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    # lobster-trace: TRLC_GUI_Process.Skip_Unaffected_Tests
     # Every step, in order: master's scripts/check is in place before the
     # first thing of the commit's runs, and scripts/check is all that is run
     # of the project's.
@@ -369,6 +456,7 @@ def test_the_checks_are_scripts_check_and_what_it_needs():
              for step in steps]
     assert shown == [
         (None, CHECKOUT),
+        (None, 'git fetch --depth=1 --no-tags origin "$SINCE"'),
         (masters, "rm -rf build"),
         (masters, CHECKOUT),
         (masters, "rm -f scripts/check && "
@@ -381,19 +469,23 @@ def test_the_checks_are_scripts_check_and_what_it_needs():
                "    sudo apt-get update\n"
                "    sudo apt-get install --yes xvfb fontconfig\n"
                "fi"),
-        (None, "scripts/check"),
+        (None, "scripts/check --since FETCH_HEAD"),
     ]
-    assert all("env" not in step for step in steps)
+    # Only the fetch gets env, and only the name of what to fetch.
+    fetch = steps[1]
+    assert fetch["env"] == {"SINCE": expression("inputs.since")}
+    assert set(fetch) == {"env", "run"}
+    assert all("env" not in step for step in steps if step is not fetch)
     assert steps[0]["with"]["ref"] == expression("inputs.commit")
     assert "path" not in steps[0]["with"]
-    assert steps[2]["with"]["ref"] == expression("github.sha")
-    assert steps[2]["with"]["path"] == "build/master"
+    assert steps[3]["with"]["ref"] == expression("github.sha")
+    assert steps[3]["with"]["path"] == "build/master"
 
 
 def test_uv_is_one_named_version_that_the_project_accepts():
     # lobster-trace: TRLC_GUI_Process.Check_Pipeline
-    [setup] = [s for s in all_steps() if action(s) == SETUP_UV]
-    version = setup["with"]["version"]
+    [version] = {s["with"]["version"] for s in all_steps()
+                 if action(s) == SETUP_UV}
     assert re.fullmatch(r"\d+\.\d+\.\d+", version)
     assert tuple(map(int, version.split("."))) >= (0, 14, 0)
 
@@ -439,13 +531,207 @@ def test_every_job_has_a_time_limit():
               for key, body in all_jobs().items() if "uses" not in body}
     assert limits == {
         ("check-commit.yml", "check"): 20,
+        ("delivery.yml", "plan"): 5,
+        ("delivery.yml", "build"): 10,
+        ("delivery.yml", "tag"): 5,
+        ("delivery.yml", "pypi"): 10,
+        ("delivery.yml", "github"): 5,
+        ("delivery.yml", "build-trial"): 10,
+        ("delivery.yml", "testpypi"): 10,
         ("gate.yml", "admit"): 5,
         ("gate.yml", "merge"): 5,
         ("gate.yml", "report"): 5,
     }
 
 
-# The interface between scripts/gate and gate.yml: what each command gets
+BY_HAND = "github.event_name == 'workflow_dispatch'"
+
+
+def test_a_delivery_starts_after_a_merge_or_by_hand():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # With no input, so there is nothing to type wrong.
+    assert workflow("delivery.yml")["on"] == {
+        "push": {"branches": ["master"]}, "workflow_dispatch": None}
+    assert workflow("delivery.yml")["run-name"] == expression(
+        "github.event_name == 'push' && "
+        "format('release after {0}', github.sha) || "
+        "format('trial delivery {0}', github.run_number)")
+
+
+def test_each_job_of_the_delivery_runs_only_for_its_start():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert {name: body.get("if")
+            for name, body in workflow("delivery.yml")["jobs"].items()} == {
+        "plan": "github.event_name == 'push'",
+        # Skipped with plan, when the run is by hand.
+        "build": "needs.plan.outputs.version != ''",
+        # Without one, and so without always(), skipped with build.
+        "tag": None,
+        "pypi": None,
+        "github": None,
+        "build-trial": BY_HAND,
+        "testpypi": BY_HAND,
+    }
+    assert delivery_job("build")["needs"] == "plan"
+
+
+def test_releases_wait_for_each_other_and_none_is_dropped():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # The event in the group keeps trials out of the releases' queue.
+    assert workflow("delivery.yml")["concurrency"] == {
+        "group": "delivery-" + expression("github.event_name"),
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+
+
+def test_a_release_is_built_then_tagged_then_uploaded_then_announced():
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert {name: delivery_job(name)["needs"]
+            for name in ("build", "tag", "pypi", "github")} == {
+        "build": "plan",
+        "tag": ["plan", "build"],
+        "pypi": "tag",
+        "github": ["plan", "pypi"],
+    }
+
+
+def test_the_key_for_version_tags_is_given_to_one_step():
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    # Its job's steps whole: the checkout doesn't get the key.
+    assert whole_steps("tag") == [
+        {"uses": CHECKOUT, "with": {
+            "ref": "refs/heads/master", "fetch-depth": 0,
+            "persist-credentials": False}},
+        {"run": "scripts/release tag", "env": {
+            "VERSION": expression("needs.plan.outputs.version"),
+            "COMMIT": expression("needs.plan.outputs.commit"),
+            "RELEASE_KEY": expression("secrets.RELEASE_KEY")}},
+    ]
+    assert [text for name in NAMES for text in strings(workflow(name))
+            if "secrets.RELEASE_KEY" in text] == [
+        expression("secrets.RELEASE_KEY")]
+    assert delivery_job("tag")["environment"] == {
+        "name": "pypi", "deployment": False}
+
+
+def test_the_upload_to_pypi_only_fetches_and_uploads():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert whole_steps("pypi") == [
+        {"uses": DOWNLOAD, "with": {"name": "release", "path": "dist"}},
+        {"uses": SETUP_UV,
+         "with": {"version": "0.14.0", "enable-cache": False}},
+        {"run": "uv publish --trusted-publishing always "
+                "--publish-url https://upload.pypi.org/legacy/ "
+                "--check-url https://pypi.org/simple/ "
+                "dist/*"},
+    ]
+    assert delivery_job("pypi")["environment"] == {
+        "name": "pypi", "url": "https://pypi.org/project/trlc-gui/"}
+
+
+def test_the_github_release_has_the_same_files_and_an_existing_tag():
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert whole_steps("github") == [
+        {"uses": DOWNLOAD, "with": {"name": "release", "path": "dist"}},
+        {"run": 'gh release create "v$VERSION" dist/* '
+                '--repo "$GITHUB_REPOSITORY" --verify-tag '
+                '--title "$VERSION" --generate-notes',
+         "env": {"GH_TOKEN": expression("github.token"),
+                 "VERSION": expression("needs.plan.outputs.version")}},
+    ]
+
+
+def test_the_plan_is_made_from_masters_newest_commit():
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert whole_steps("plan") == [
+        {"uses": CHECKOUT, "with": {
+            "ref": "refs/heads/master", "fetch-depth": 0,
+            "persist-credentials": False}},
+        {"id": "plan", "run": "scripts/release plan",
+         "env": {"GH_TOKEN": expression("github.token")}},
+    ]
+    assert delivery_job("plan")["outputs"] == {
+        name: expression(f"steps.plan.outputs.{name}")
+        for name in ("version", "commit")}
+
+
+def test_the_release_is_built_from_the_planned_commit_and_version():
+    # lobster-trace: TRLC_GUI_Process.Release_On_Package_Change
+    assert whole_steps("build") == [
+        {"uses": CHECKOUT, "with": {
+            "ref": expression("needs.plan.outputs.commit"),
+            "persist-credentials": False}},
+        {"uses": SETUP_UV,
+         "with": {"version": "0.14.0", "enable-cache": False}},
+        {"run": 'uv version --frozen "$VERSION"',
+         "env": {"VERSION": expression("needs.plan.outputs.version")}},
+        {"run": "uv build"},
+        {"uses": UPLOAD, "with": {
+            "name": "release",
+            "path": "dist/*.whl\ndist/*.tar.gz\n",
+            "if-no-files-found": "error",
+            "retention-days": 30}},
+    ]
+
+
+def test_only_the_jobs_that_upload_can_log_in():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # Each publisher accepts this workflow in its own environment.
+    job = ("delivery.yml", "testpypi")
+    assert [key for key, body in all_jobs().items()
+            if "id-token" in body.get("permissions", {})] == [
+        ("delivery.yml", "pypi"), job]
+    names = {key: body["environment"]["name"]
+             for key, body in all_jobs().items() if "environment" in body}
+    assert [key for key, name in names.items() if name == "testpypi"] == [job]
+    assert delivery_job("testpypi")["environment"] == {
+        "name": "testpypi",
+        "url": "https://test.pypi.org/project/trlc-gui/",
+    }
+
+
+def test_the_job_that_can_log_in_only_fetches_and_uploads():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    # The steps whole: no if, env or id, and no further input, such as one
+    # that has files fetched from another run or repository.
+    assert whole_steps("testpypi") == [
+        {"uses": DOWNLOAD, "with": {"name": "dist", "path": "dist"}},
+        {"uses": SETUP_UV,
+         "with": {"version": "0.14.0", "enable-cache": False}},
+        {"run": "uv publish --trusted-publishing always "
+                "--publish-url https://test.pypi.org/legacy/ "
+                "--check-url https://test.pypi.org/simple/ "
+                "dist/*"},
+    ]
+
+
+def test_the_upload_waits_for_the_build():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    assert delivery_job("testpypi")["needs"] == "build-trial"
+
+
+def test_the_trial_is_built_from_the_commit_with_the_runs_number():
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    assert whole_steps("build-trial") == [
+        {"uses": CHECKOUT, "with": {
+            "ref": expression("github.sha"), "persist-credentials": False}},
+        {"uses": SETUP_UV,
+         "with": {"version": "0.14.0", "enable-cache": False}},
+        {"run": 'uv version --frozen "0.1.0.dev$GITHUB_RUN_NUMBER"'},
+        {"run": "uv build"},
+        {"uses": UPLOAD, "with": {
+            "name": "dist",
+            "path": "dist/*.whl\ndist/*.tar.gz\n",
+            "if-no-files-found": "error",
+            "retention-days": 30}},
+    ]
+
+
+# Between scripts/hosted-gate and gate.yml: what each command gets
 # besides GitHub's own variables.
 ENVIRONMENT = {
     "admit": {
@@ -460,6 +746,7 @@ ENVIRONMENT = {
         "SHA": "inputs.sha",
         "TITLE": "needs.admit.outputs.title",
         "MESSAGE": "needs.admit.outputs.message",
+        "RELEASE": "needs.admit.outputs.release",
     },
     "report": {
         "GH_TOKEN": "github.token",
@@ -475,7 +762,7 @@ ENVIRONMENT = {
     },
 }
 OUTPUTS = {
-    "admit": ("admitted", "title", "message", "reason"),
+    "admit": ("admitted", "title", "message", "release", "reason"),
     "merge": ("merged", "reason"),
     "report": (),
 }

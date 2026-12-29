@@ -1,6 +1,6 @@
-"""scripts/gate, the merge gate's decisions (Hosted_Merge_Gate). A mistake in
-it could put unchecked or unwanted code on master, or leave a pull request
-without a word about why.
+"""scripts/hosted-gate, the merge gate's decisions (Hosted_Merge_Gate). A
+mistake in it could put unchecked or unwanted code on master, or leave a pull
+request without a word about why.
 
 The script runs against a stand-in gh, alone on its PATH, which keeps a
 repository in a file, answers as GitHub does and logs each request with its
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-SCRIPT = SCRIPTS / "gate"
+SCRIPT = SCRIPTS / "hosted-gate"
 REPO = "repos/carby/gate-trial"
 OWNER = "carby"
 TIP = "a" * 40          # master, where the run is from
@@ -97,8 +97,8 @@ with open(HERE + "/log", "a") as log:
     log.write(json.dumps(
         [method, path, body, os.environ.get("GH_TOKEN")]) + "\n")
 
-assert path.startswith(REPO + "/"), path
-what, _, query = path[len(REPO) + 1:].partition("?")
+assert path == "graphql" or path.startswith(REPO + "/"), path
+what, _, query = path.removeprefix(REPO + "/").partition("?")
 query = dict(pair.split("=", 1) for pair in query.split("&") if pair)
 
 fault = state["fail"].get(f"{method} {what}")
@@ -135,17 +135,42 @@ def paged(items, key=None):
 
 def do_merge(number):
     pull = state["pulls"][number]
+    body = state["merge_body"]
     head = pull["head"]["sha"]
     state["commits"][state["merged_sha"]] = {
         "parents": [{"sha": parent} for parent in
                     state["merge_parents"] or [state["tip"]]],
         "tree": {"sha": state["merge_tree"] or
-                 state["commits"][head]["tree"]["sha"]}}
+                 state["commits"][head]["tree"]["sha"]},
+        "message": state["merge_message"] or
+        f"{body['commit_title']}\n\n{body['commit_message']}"}
     pull.update(merged=True, state="closed",
                 merge_commit_sha=state["merged_sha"])
     state["tip"] = state["merged_sha"]
 
 
+def check_query():
+    """Only a query, for the files of master's tip and of the commit."""
+    text = body["query"]
+    assert method == "POST" and text.lstrip().startswith("query("), text
+    assert "fragment text on Blob { text isTruncated }" in text, text
+    assert "entries { name type object { ...text } }" in text, text
+    commits = {"before": state["started_from"],
+               "after": state["pulls"]["5"]["head"]["sha"]}
+    variables = {"owner": "carby", "name": "trlc-gui"}
+    for side, commit in commits.items():
+        variables[f"{side}_gui"] = f"{commit}:requirements/gui.trlc"
+        variables[f"{side}_items"] = f"{commit}:roadmap/items"
+        for name in (f"{side}_gui", f"{side}_items"):
+            assert f"{name}: object(expression: ${name})" in text, text
+    assert body["variables"] == variables, body["variables"]
+
+
+if what == "graphql":
+    check_query()
+    answer(200, state["graphql"] or {"data": {"repository": state["sides"]}})
+if what == "git/matching-refs/tags/v":
+    paged(state["tags"])
 parts = what.split("/")
 if what == "actions/workflows/gate.yml/runs":
     paged(state["runs"], "workflow_runs")
@@ -157,7 +182,8 @@ if what == "git/ref/heads/master":
 if parts[0] == "compare":
     base, _, head = parts[1].partition("...")
     assert base == state["started_from"] and head in state["commits"], what
-    answer(200, {"behind_by": state["behind_by"]})
+    answer(200, {"behind_by": state["behind_by"],
+                 "ahead_by": state["ahead_by"]})
 if parts[:2] == ["git", "commits"]:
     answer(200, state["commits"][parts[2]])
 if parts[0] == "issues" and parts[2:] == ["comments"] and method == "POST":
@@ -176,6 +202,7 @@ if parts[0] == "pulls":
             answer(405)
         if body["sha"] != state["pulls"][number]["head"]["sha"]:
             answer(409)
+        state["merge_body"] = body
         if how in ("ok", "lost"):
             do_merge(number)
         if how.startswith("late "):
@@ -211,12 +238,44 @@ def gate_run(number, status="in_progress", **changes):
             **changes}
 
 
+def gui(names):
+    return "package TRLC_GUI\n" + "".join(
+        f"  Requirement {name} {{\n  }}\n" for name in names)
+
+
+def blob(text, cut=False):
+    return {"text": text, "isTruncated": cut}
+
+
+def entry(name, text, type="blob"):
+    return {"name": name, "type": type, "object": blob(text)}
+
+
+def waits(name):
+    return f"Implement and verify `TRLC_GUI.{name}`."
+
+
+def tree(waiting):
+    return {"entries": [entry(f"{name}.md", waits(name))
+                        for name in waiting]}
+
+
+def sides(before="A", after="A", named_before="", named_after=""):
+    """GitHub's answer about master's tip and the commit. Each letter is a
+    requirement in gui.trlc, or one that an open item names."""
+    return {"before_gui": blob(gui(before)),
+            "before_items": tree(named_before),
+            "after_gui": blob(gui(after)),
+            "after_items": tree(named_after)}
+
+
 # A pull request of the owner's that may be merged.
 GOOD = {
     "fail": {},
     "tip": TIP,
     "started_from": TIP,
     "behind_by": 0,
+    "ahead_by": 1,
     "pulls": {"5": {
         "number": 5, "state": "open", "draft": False, "merged": False,
         "merge_commit_sha": TRIAL, "title": TITLE, "body": BODY,
@@ -228,13 +287,19 @@ GOOD = {
     "activity": {"refs/heads/topic": [push()]},
     "reviews": [],
     "runs": [gate_run(11), gate_run(10, "completed")],
-    "commits": {HEAD: {"parents": [{"sha": TIP}], "tree": {"sha": "tree"}}},
+    "commits": {HEAD: {"parents": [{"sha": TIP}], "tree": {"sha": "tree"},
+                       "message": f"{TITLE}\n\nBecause."}},
+    "sides": sides(),
+    "graphql": None,
+    "tags": [],
     "comments": [],
     "merge": "ok",
     "merge_in": 0,
     "merged_sha": MERGED,
     "merge_parents": None,
     "merge_tree": None,
+    "merge_message": None,
+    "merge_body": None,
 }
 
 
@@ -251,7 +316,9 @@ class Done:
         self.requests = requests
         self.state = state
         self.sleeps = sleeps
-        self.writes = [request for request in requests if request[0] != "GET"]
+        # A GraphQL query is sent with POST, and only reads.
+        self.writes = [request for request in requests
+                       if request[0] != "GET" and request[1] != "graphql"]
         self.merges = [body for method, _, body, _ in requests
                        if method == "PUT"]
         self.comments = [text for _, text in state["comments"]]
@@ -313,7 +380,8 @@ class GitHub:
             "PR": "5", "SHA": HEAD,
         }
         if command == "merge":
-            defaults.update(APP_TOKEN="app-token", TITLE=TITLE, MESSAGE=BODY)
+            defaults.update(APP_TOKEN="app-token", TITLE=TITLE, MESSAGE=BODY,
+                            RELEASE="patch")
         process = subprocess.run(
             [sys.executable, "-SI", "-c", RUNNER, str(self.where),
              str(SCRIPT), command],
@@ -404,9 +472,10 @@ def decision(name, words, change=None, traces=("Hosted_Merge_Gate",), **env):
 
 
 NOT_OWNER = "Only carby, the owner,"
-BEHIND = "Rebase onto master"
+BEHIND = "Rebase onto master as one commit"
+SEVERAL = "Squash them into one"
 EMPTY = "description is empty"
-PUSH_OWN = "Push a commit of the owner's own on top"
+PUSH_OWN = "Amend the commit, force-push it as the owner"
 APPROVE = "carby has to approve"
 
 STARTS = [
@@ -453,6 +522,23 @@ PULLS = [
              both(in_pull(draft=True), top(behind_by=1))),
     decision("behind and no description", BEHIND,
              both(in_pull(body=""), top(behind_by=1))),
+]
+
+COMMITS = [
+    decision("one commit", None, top(ahead_by=1)),
+    decision("two commits", f"has 2 commits on top of master. {SEVERAL}",
+             top(ahead_by=2)),
+    decision("more commits than GitHub lists", SEVERAL, top(ahead_by=6067)),
+    decision("no commits", "changes nothing", top(ahead_by=0)),
+    # Told in one go, since the rebase can squash too.
+    decision("several and behind", BEHIND, top(ahead_by=2, behind_by=1)),
+    decision("several and no description", SEVERAL,
+             both(in_pull(body=""), top(ahead_by=2))),
+    # Before the approval, which a squash would undo.
+    decision("several and not approved", SEVERAL,
+             both(OTHERS, top(ahead_by=2))),
+    decision("several and approved", SEVERAL,
+             both(OTHERS, top(ahead_by=2, reviews=[review()]))),
 ]
 
 # Who opened it, who pushed the commit, what the owner said.
@@ -540,12 +626,63 @@ def test_which_pull_request_may_be_merged(runs, name, words):
         check(done) if words is None else check_refused(done, words)
 
 
+@pytest.mark.parametrize("name, words", COMMITS)
+def test_a_pull_request_has_one_commit(runs, name, words):
+    # lobster-trace: TRLC_GUI_Process.Single_Commit_Branch
+    for command, check in (("admit", check_admitted), ("merge", check_merged)):
+        done = runs[f"{command}: {name}"]
+        check(done) if words is None else check_refused(done, words)
+
+
 @pytest.mark.parametrize("name, words", PEOPLE + PAGES)
 def test_the_owner_pushed_the_commit_or_approved_it(runs, name, words):
     # lobster-trace: TRLC_GUI_Process.Owner_Starts_Gate
     for command, check in (("admit", check_admitted), ("merge", check_merged)):
         done = runs[f"{command}: {name}"]
         check(done) if words is None else check_refused(done, words)
+
+
+# Each text that makes GitHub skip workflows, in the title and the description.
+SKIPS = [
+    decision(f"{found} in the {where}", f"has `{found}`",
+             in_pull(**{where: text.format(found)}))
+    for found in ("[Skip CI]", "[CI SKIP]", "[No Ci]", "[skip ACTIONS]",
+                  "[Actions Skip]", "Skip-Checks:")
+    for where, text in (
+        ("title", "{} true" if found.endswith(":") else "Add {} a thing"),
+        ("body", "Because.\r\n\r\n{} true"))
+] + [
+    # Near misses.
+    decision("no brackets", None, in_pull(
+        title="Skip CI", body="skip ci, ci skip, no ci, actions skip")),
+    decision("other brackets", None, in_pull(
+        body="(skip ci) [skip-ci] [skip  ci] [skip the ci]")),
+    decision("skip-checks within a line", None, in_pull(
+        title="Refuse skip-checks: true", body="No skip-checks: here.")),
+]
+
+
+@pytest.mark.parametrize("name, words", SKIPS)
+def test_a_text_that_would_skip_workflows_is_refused(runs, name, words):
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    for command, check in (("admit", check_admitted), ("merge", check_merged)):
+        done = runs[f"{command}: {name}"]
+        check(done) if words is None else check_refused(done, words)
+
+
+# The pull request is clean by now, but what was remembered isn't.
+REMEMBERED = {
+    "TITLE": ("Add a thing [skip ci]", "[skip ci]"),
+    "MESSAGE": ("Because.\r\n\r\nskip-checks: true", "skip-checks:"),
+}
+for name_, (text_, _) in REMEMBERED.items():
+    scenario(f"remembered {name_}", "merge", **{name_: text_})
+
+
+@pytest.mark.parametrize("name", REMEMBERED)
+def test_the_remembered_text_is_looked_at_before_the_merge(runs, name):
+    # lobster-trace: TRLC_GUI_Process.Delivery_Pipeline
+    check_refused(runs[f"remembered {name}"], f"has `{REMEMBERED[name][1]}`")
 
 
 # --- one at a time ----------------------------------------------------------
@@ -601,7 +738,8 @@ def test_admitting_says_so_and_remembers_the_text(runs):
     # lobster-trace: TRLC_GUI_Process.Linear_Master
     done = runs["admit: all is well"]
     assert done.outputs == {
-        "admitted": "true", "title": TITLE, "message": BODY}
+        "admitted": "true", "title": TITLE, "message": BODY,
+        "release": "patch"}
     assert done.state["comments"] == [[5, done.comments[0]]]
     assert "started" in done.comments[0] and RUN in done.comments[0]
     assert [method for method, *_ in done.writes] == ["POST"]
@@ -610,7 +748,7 @@ def test_admitting_says_so_and_remembers_the_text(runs):
 def test_each_output_ends_at_a_delimiter_of_its_own(runs):
     # lobster-trace: TRLC_GUI_Process.Gate_Isolation
     ends = runs["admit: all is well"].delimiters
-    assert len(set(ends)) == 3 and all(len(end) >= 32 for end in ends)
+    assert len(set(ends)) == 4 and all(len(end) >= 32 for end in ends)
 
 
 def test_the_merge_is_a_squash_of_that_commit(runs):
@@ -619,14 +757,17 @@ def test_the_merge_is_a_squash_of_that_commit(runs):
     assert done.writes == [[
         "PUT", f"{REPO}/pulls/5/merge", {
             "merge_method": "squash", "sha": HEAD,
-            "commit_title": f"{TITLE} (#5)",
-            "commit_message": "Because.\n\n- one\n- two"},
+            "commit_title": TITLE,
+            "commit_message":
+                "Because.\n\n- one\n- two\n\nRelease: patch\n"
+                "Pull-request: #5"},
         "app-token"]]
 
 
 @pytest.mark.parametrize("name", [
     "admit: all is well", "merge: all is well",
     "merge: another's, approved", "merge: lost answer",
+    "admit reads everything",
     "report: merge lost, merged",
 ])
 def test_only_the_merge_uses_the_apps_token(runs, name):
@@ -642,7 +783,8 @@ def admit_then_merge(github, between=None, **env):
     if between:
         github.change(between)
     return github.run("merge", TITLE=admitted.outputs["title"],
-                      MESSAGE=admitted.outputs["message"], **env)
+                      MESSAGE=admitted.outputs["message"],
+                      RELEASE=admitted.outputs["release"], **env)
 
 
 def flow(name, before=None, between=None, **env):
@@ -686,7 +828,8 @@ def test_the_text_is_the_one_from_the_start(runs):
     # lobster-trace: TRLC_GUI_Process.Linear_Master
     body, = runs["edited meanwhile"].merges
     assert (body["commit_title"], body["commit_message"]) == (
-        f"{TITLE} (#5)", BODY.replace("\r\n", "\n"))
+        TITLE, BODY.replace("\r\n", "\n")
+        + "\n\nRelease: patch\nPull-request: #5")
 
 
 def test_title_and_description_are_only_data(runs):
@@ -694,8 +837,10 @@ def test_title_and_description_are_only_data(runs):
     done = runs["hostile text"]
     check_merged(done)
     body, = done.merges
-    assert body["commit_title"] == f"{HOSTILE_TITLE} (#5)"
-    assert body["commit_message"] == HOSTILE_BODY.replace("\r\n", "\n")
+    assert body["commit_title"] == HOSTILE_TITLE
+    assert body["commit_message"] == (
+        HOSTILE_BODY.replace("\r\n", "\n").strip("\n")
+        + "\n\nRelease: patch\nPull-request: #5")
     assert "::error::" not in done.printed
 
 
@@ -758,6 +903,9 @@ WRONG = {
     "another parent": top(merge_parents=[OLD]),
     "two parents": top(merge_parents=[TIP, HEAD]),
     "other content": top(merge_tree="other"),
+    "no release line": top(merge_message="T\n\nBecause."),
+    "another part": top(merge_message="T\n\nRelease: minor"),
+    "a wrong line on master": top(merge_message="T\n\nrelease: patch"),
 }
 for name_, change_ in WRONG.items():
     scenario(name_, "merge", change_)
@@ -781,24 +929,266 @@ def test_the_commit_is_told_even_if_it_cannot_be_looked_at(runs):
     assert "NOT AS EXPECTED" not in done.printed
 
 
+# --- the part of the version ------------------------------------------------
+
+def released(*tags):
+    return top(tags=[{"ref": f"refs/tags/{tag}"} for tag in tags])
+
+
+def changes(**kwargs):
+    return top(sides=sides(**kwargs))
+
+
+def commit_says(message):
+    return lambda state: state["commits"][HEAD].update(message=message)
+
+
+REMOVES = changes(before="AB")
+IMPLEMENTS = changes(after="AB")
+# B is gone, and an open item named it.
+UNSURE = changes(before="AB", named_before="B")
+NONE = "no product requirement implemented or removed."
+NOTHING = f"Calculated: {NONE}"
+CANNOT = "It couldn't be calculated: the change removes `B`, which an open"
+ASK_MAJOR = both(in_pull(body="Release: major"),
+                 commit_says("T\n\nRelease: major"))
+
+
+def other_files(state):
+    """What isn't an item: neither names B as waiting."""
+    state["sides"] = sides(after="AB")
+    state["sides"]["after_items"]["entries"] += [
+        entry("B.txt", waits("B")), entry("old.md", waits("B"), "tree")]
+
+
+PART_ROWS = []
+
+
+def part(name, release, said, change=None):
+    flow(f"part: {name}", before=change)
+    PART_ROWS.append(pytest.param(name, release, said, id=name))
+
+
+part("a fix", "patch", NOTHING)
+part("implements", "minor", "Calculated: implements `B`.", IMPLEMENTS)
+part("an item closed", "minor", "Calculated: implements `B`.",
+     changes(before="AB", after="AB", named_before="B"))
+part("an item filed", "patch", NOTHING,
+     changes(after="AB", named_after="B"))
+part("only items count", "minor", "Calculated: implements `B`.", other_files)
+part("removes before 1.0.0", "minor",
+     "Calculated: removes `B`, before 1.0.0.",
+     both(REMOVES, released("v0.9.0", "v1.0.0-rc1")))
+part("removes after 1.0.0", "major", "Calculated: removes `B`.",
+     both(REMOVES, released("v1.0.0")))
+part("a release past 100 tags", "major", "Calculated: removes `B`.",
+     both(REMOVES, released(*["v0.1.0"] * 100, "v1.0.0")))
+part("asks for more", "minor", f"as asked for. Calculated: patch, {NONE}",
+     in_pull(body="Release: minor"))
+part("asks for less", "patch",
+     "as asked for. Calculated: minor, removes `B`, before 1.0.0.",
+     both(REMOVES, in_pull(body="Because.\r\n\r\nRelease: patch\r\n")))
+part("asks in the title", "minor", "as asked for.",
+     in_pull(title="Release: minor"))
+part("asks for major", "major", "as asked for. Calculated: patch", ASK_MAJOR)
+part("asks, though unsure", "minor", f"as asked for. {CANNOT}",
+     both(UNSURE, in_pull(body="Release: minor")))
+part("asks, with no requirements", "patch",
+     "It couldn't be calculated: the commit has no requirements/gui.trlc.",
+     both(lambda state: state["sides"].update(after_gui=None),
+          in_pull(body="Release: patch")))
+
+
+@pytest.mark.parametrize("name, release, said", PART_ROWS)
+def test_the_part_is_told_and_recorded(runs, name, release, said):
+    # lobster-trace: TRLC_GUI_Process.Semantic_Version
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    done = runs[f"part: {name}"]
+    check_merged(done)
+    start = done.comments[0]
+    assert start.startswith(f"Merge gate: started for `{HEAD[:12]}`.\n\n"
+                            "Raises the next release by a "
+                            f"**{release}** version")
+    assert said in start
+    assert start.endswith(f"\n\n[The run]({RUN}).")
+    assert ("as asked for" in start) == name.startswith("asks")
+    body, = done.merges
+    message = f"{body['commit_title']}\n\n{body['commit_message']}"
+    lines = [line for line in message.splitlines()
+             if line.lower().startswith("release:")]
+    assert lines == [f"Release: {release}"]
+    assert message.endswith("Pull-request: #5")
+
+
+VALID = "`Release: major`, `Release: minor` or `Release: patch`"
+NO_LINE = "Say it with a line " + VALID
+REFUSALS = []
+
+
+def refusal(name, words, *changed):
+    scenario(f"part: {name}", "admit", both(*changed))
+    REFUSALS.append(pytest.param(name, words, id=name))
+
+
+refusal("a wrong line", "`release: minor` isn't a valid Release line. Write "
+        + VALID, in_pull(body="release: minor"))
+refusal("a wrong line in the title", "isn't a valid",
+        in_pull(title="Release: none"))
+refusal("two lines", "Two Release lines differ",
+        in_pull(title="Release: patch", body="Release: minor"))
+refusal("a wrong line and unsure", "isn't a valid", UNSURE,
+        in_pull(body="Release: Minor"))
+refusal("unsure", "can't be calculated: the change removes `B`, which an "
+        f"open item named, so it may never have been implemented. {NO_LINE}",
+        UNSURE)
+refusal("no requirements", "the commit has no requirements/gui.trlc. "
+        + NO_LINE, lambda state: state["sides"].update(after_gui=None))
+
+
+@pytest.mark.parametrize("name, words", REFUSALS)
+def test_a_part_that_cannot_be_had_refuses(runs, name, words):
+    # lobster-trace: TRLC_GUI_Process.Semantic_Version
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    check_refused(runs[f"part: {name}"], words)
+
+
+scenario("hostile line", "admit", in_pull(
+    body="Release: `id` $(id) ::error::x\r\nadmitted=true"))
+
+
+def test_a_hostile_release_line_is_only_data(runs):
+    # lobster-trace: TRLC_GUI_Process.Gate_Isolation
+    done = runs["hostile line"]
+    check_refused(done, "`Release: id $(id) ::error::x` isn't a valid")
+    assert set(done.outputs) == {"admitted", "reason"}
+
+
+# Who opened it, who pushed, whether it is approved, what the commit says.
+MAJOR = []
+for opened_ in (OWNER, "guest"):
+    for pushed_ in (OWNER, "guest"):
+        for approved_ in (False, True):
+            for asks_ in ("Release: major", "Release: minor",
+                          "release: x\nRelease: major"):
+                name_ = (f"major: {opened_} opened, {pushed_} pushed, "
+                         f"{approved_}, {asks_!r}")
+                owns = opened_ == pushed_ == OWNER
+                if not owns and not approved_:
+                    words_ = (PUSH_OWN if opened_ == OWNER else APPROVE)
+                elif not owns:
+                    words_ = "Only carby may ask for a major version"
+                elif asks_ != "Release: major":
+                    words_ = "has to ask for a major version too"
+                else:
+                    words_ = None
+                scenario(name_, "admit", both(
+                    in_pull(user={"login": opened_}, body="Release: major"),
+                    pushes(push(by=pushed_)),
+                    top(reviews=[review()] if approved_ else []),
+                    commit_says(f"T\n\n{asks_}")))
+                MAJOR.append(pytest.param(name_, words_, id=name_))
+
+
+@pytest.mark.parametrize("name, words", MAJOR)
+def test_only_the_owner_may_ask_for_a_major_version(runs, name, words):
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    done = runs[name]
+    if words is None:
+        check_admitted(done)
+        assert done.outputs["release"] == "major"
+    else:
+        check_refused(done, words)
+
+
+def answered(**fields):
+    return lambda state: state["sides"].update(copy.deepcopy(fields))
+
+
+CUT = blob(gui("A"), cut=True)
+ITEM = {"entries": [entry("x.md", "x")]}
+UNUSABLE = {
+    "errors": top(graphql={"data": {"repository": sides()},
+                           "errors": [{"message": "no"}]}),
+    "no data": top(graphql={"data": None}),
+    "no repository": top(graphql={"data": {"repository": None}}),
+    "master's text cut": answered(before_gui=CUT),
+    "the commit's text cut": answered(after_gui=CUT),
+    "no text": answered(after_gui=blob(None)),
+    "a folder for the text": answered(after_gui={}),
+    "no word of a cut": answered(after_gui={"text": gui("A")}),
+    "an item cut": answered(after_items={"entries": [
+        {**ITEM["entries"][0], "object": blob("x", cut=True)}]}),
+    "an item without text": answered(before_items={"entries": [
+        {**ITEM["entries"][0], "object": blob(None)}]}),
+    "no items on master": answered(before_items=None),
+    "no items in the commit": answered(after_items=None),
+    "a file for the items": answered(after_items={}),
+    "master has no requirements": answered(before_gui=None),
+}
+for name_, change_ in UNUSABLE.items():
+    # With a Release line, which lets no answer pass.
+    scenario(f"unusable: {name_}", "admit",
+             both(change_, in_pull(body="Release: patch")))
+
+
+@pytest.mark.parametrize("name", UNUSABLE)
+def test_an_answer_that_is_not_whole_admits_nothing(runs, name):
+    # lobster-trace: TRLC_GUI_Process.Semantic_Version
+    done = runs[f"unusable: {name}"]
+    assert done.status == 1, done.printed
+    assert done.outputs == {} and done.writes == []
+    assert "hosted-gate: " in done.printed
+
+
+flow("edited: the lines", between=in_pull(
+    title="Release: major", body="Release: minor"))
+
+
+def test_the_part_is_the_one_from_the_start(runs):
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    done = runs["edited: the lines"]
+    check_merged(done)
+    body, = done.merges
+    assert body["commit_title"] == TITLE
+    assert "Release: patch\n" in body["commit_message"]
+    assert "minor" not in body["commit_message"]
+
+
+BAD_RELEASES = ["", "Patch", "none", "patch\n", "major\nminor"]
+for release_ in BAD_RELEASES:
+    scenario(f"release {release_!r}", "merge", RELEASE=release_)
+
+
+@pytest.mark.parametrize("release", BAD_RELEASES)
+def test_nothing_is_merged_without_its_part(runs, release):
+    # lobster-trace: TRLC_GUI_Process.Semantic_Version
+    done = runs[f"release {release!r}"]
+    assert done.status == 1, done.printed
+    assert done.writes == [] and done.outputs == {}
+
+
 # --- a read that fails ------------------------------------------------------
 
 READS = {
     "admit": ["actions/workflows/gate.yml/runs", "pulls/5",
               "git/ref/heads/master", f"compare/{TIP}...{HEAD}", "activity",
-              "pulls/5/reviews"],
+              "pulls/5/reviews", "graphql", "git/matching-refs/tags/v"],
 }
-READS["merge"] = READS["admit"][1:]
+# The part is worked out only at the start.
+READS["merge"] = READS["admit"][1:-2]
 # The owner's, pushed to by someone else and approved: everything is read.
 ALL_READS = both(pushes(push(by="guest")), top(reviews=[review()]))
 for command_ in READS:
     scenario(f"{command_} reads everything", command_, ALL_READS)
     for read_ in READS[command_]:
         for fault_ in (500, "network", "garbage"):
-            scenario(f"{command_} without {read_} {fault_}", command_,
-                     both(ALL_READS, top(fail={f"GET {read_}": fault_})))
+            method_ = "POST" if read_ == "graphql" else "GET"
+            scenario(f"{command_} without {read_} {fault_}", command_, both(
+                ALL_READS, top(fail={f"{method_} {read_}": fault_})))
 scenario("admit cannot comment", "admit",
          top(fail={"POST issues/5/comments": 403}))
+scenario("major without its commit", "admit", both(
+    ASK_MAJOR, top(fail={f"GET git/commits/{HEAD}": 500})))
 
 
 @pytest.mark.parametrize("command", READS)
@@ -807,7 +1197,7 @@ def test_the_reads_tried_below_are_all_of_them(runs, command):
     done = runs[f"{command} reads everything"]
     before = []
     for method, path, *_ in done.requests:
-        if method != "GET":
+        if method != "GET" and path != "graphql":
             break
         before.append(path.removeprefix(f"{REPO}/").partition("?")[0])
     assert before == READS[command]
@@ -821,6 +1211,12 @@ def test_a_read_that_fails_never_admits_or_merges(runs, command, read):
         done = runs[f"{command} without {read} {fault}"]
         assert done.status == 1, (fault, done.printed)
         assert done.outputs == {} and done.writes == []
+
+
+def test_without_the_commits_message_no_major_is_admitted(runs):
+    # lobster-trace: TRLC_GUI_Process.Version_Override
+    done = runs["major without its commit"]
+    assert done.status == 1 and done.outputs == {} and done.writes == []
 
 
 def test_without_its_comment_nothing_is_admitted(runs):
@@ -852,7 +1248,8 @@ early("admit failed", "gate itself failed", "failure")
 early("admit stopped", "gate itself failed", "cancelled")
 early("admit failed after admitting", "gate itself failed", "failure", "true")
 early("refused", "refused. Why admit.", "success", "false")
-report("checks failed", "checks failed", check="failure", merge="skipped")
+report("checks failed", "checks failed. Fix what the run shows, amend the "
+       "commit, force-push it", check="failure", merge="skipped")
 report("checks stopped", "stopped or timed out", check="cancelled",
        merge="skipped")
 report("checks skipped", "stopped or timed out", check="skipped",
@@ -892,6 +1289,9 @@ def test_the_pull_request_is_told_how_it_went(runs, name, words):
     assert number == 5
     assert text.startswith("Merge gate: ") and RUN in text
     assert words in text
+    # scripts/merge finds the comment by its end.
+    assert text.endswith("\n\n[The run](https://github.com/carby/gate-trial"
+                         "/actions/runs/" + RUN.rsplit("/", 1)[1] + ").")
     # "merged as" only when it is on master.
     assert ("merged as" in text) == words.startswith(("merged as", "may not"))
     assert done.outputs == {}
@@ -934,4 +1334,4 @@ def test_a_report_that_cannot_be_given_fails(runs, name):
     # lobster-trace: TRLC_GUI_Process.Hosted_Merge_Gate
     done = runs[name]
     assert done.status == 1 and done.comments == []
-    assert re.search(r"gate: \w+ repos/", done.printed)
+    assert re.search(r"hosted-gate: \w+ repos/", done.printed)

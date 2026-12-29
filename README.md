@@ -21,63 +21,55 @@ changes on disk, it offers to reload.
 You need:
 
 - **Linux**, or WSL 2 on Windows, with a display.
-- **git**.
-- **uv 0.14.0 or newer**: check with `uv --version`. To install it, see
+- **Python 3.11 to 3.14 with Tkinter.** Any will do: the system's, or another
+  you have. Free-threaded versions, such as `3.14t`, are blocked by lack of
+  support in trlc. If the system has none that fits,
+  [uv](https://docs.astral.sh/uv/) can download one: name one of these versions
+  to `uv python install`.
+- **uv 0.14.0 or newer**, to install on the system's Python; in a virtual
+  environment, pip will do. See
   [uv's installation guide](https://docs.astral.sh/uv/getting-started/installation/).
-  Update an older one with `uv self update`, or the way you installed it.
-- **Network access**, to the Python package index (PyPI) and to uv's Python
-  downloads.
+- **Network access**, to the Python package index (PyPI).
 
-trlc-gui works with Python 3.11 to 3.14. Free-threaded versions, such as
-`3.14t`, are blocked by lack of support in trlc.
+To see whether a Python has Tkinter, run `python3 -m tkinter`: it opens a small
+window.
 
 ## Install, update and uninstall
 
-trlc-gui isn't on PyPI yet, so you install it from a clone of its
-repository:
+If you installed trlc-gui from a clone before, uninstall that first, with
+`uv tool uninstall trlc-gui`.
+
+**In a virtual environment** that is active, with pip:
 
 ```bash
-git clone https://github.com/carby/gate-trial.git
-cd trlc-gui
+pip install trlc-gui
+pip install --upgrade trlc-gui
+pip uninstall trlc-gui
 ```
 
-**Install** the `trlc-gui` command:
+The first command installs it, the second updates it and the third uninstalls
+it. With uv, for an environment that has no pip:
 
 ```bash
-uv python upgrade 3.13
-uv tool install --managed-python --python 3.13 .
+uv pip install trlc-gui
+uv pip install --upgrade trlc-gui
+uv pip uninstall trlc-gui
 ```
 
-The first command is for smooth text: it downloads uv's Python 3.13, about
-30 MB, or replaces an older build of it that uv has. Without it, the text may
-be jagged.
-
-To install on **the system's Python** instead, run this in place of the two
-commands above:
+**On the system's Python**, with no virtual environment active:
 
 ```bash
-uv tool install --no-managed-python --python "$(command -v python3)" .
+uv tool install --no-managed-python --python "$(command -v python3)" trlc-gui
 ```
 
-It must be Python 3.11 to 3.14, not free-threaded, and have Tkinter.
+To install on any other Python, make a virtual environment on it, and install
+trlc-gui there as above.
 
-**Update** to newer code: pull it into the clone, then reinstall from it.
-uv rebuilds from the directory you installed from, so keep the clone
-there. In the clone:
-
-```bash
-git pull --ff-only
-uv tool upgrade --reinstall trlc-gui
-```
-
-Keep `--reinstall`: the version stays 0.1.0 until releases begin, so
-without it uv may keep the code it built before. uv may still say
-`Nothing to upgrade`, as the version hasn't changed; the new code is
-installed anyway.
-
-**Uninstall**:
+uv keeps trlc-gui apart from the system's own packages, and puts the `trlc-gui`
+command on your `PATH`. To update and to uninstall it:
 
 ```bash
+uv tool upgrade trlc-gui
 uv tool uninstall trlc-gui
 ```
 
@@ -93,27 +85,36 @@ does. File › Open… (Ctrl+O) picks another directory, and F5 reloads.
 Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 gives
 the default size again; the View menu has the same three.
 
+**In a repository you don't trust**, start the installed `trlc-gui`, or
+`uvx trlc-gui`. Don't use `uv run` or `python -m` there: they can run the
+repository's own code. The same can happen if `PATH`, `PYTHONPATH`,
+`PYTHONPYCACHEPREFIX` or `LD_LIBRARY_PATH` has an empty or relative entry,
+or if one of them, `HOME`, `TCL_LIBRARY` or `TK_LIBRARY` leads into the
+repository. If unsure, check those variables, start `trlc-gui` from a
+directory of your own, and give the repository as `DIR`.
+
 `trlc-gui --help` lists the options: `--version` prints the versions of
 trlc-gui and trlc, for bug reports, and `--debug` prints what each load
 found to standard error.
 
 ## Known problems
 
-Each entry gives what you see, and how to fix it. Run the `uv tool install`
-commands in the clone.
+Each entry gives what you see, and how to fix it.
 
 **The text is jagged**, with no message, **or `trlc-gui` stops at once with
-lines beginning `[xcb]`.** It runs on an older build of uv's Python. Most
-only draw jagged text; 3.13.5 stops on some machines. With uv 0.14.0 or
-newer, replace the build; you don't need to install trlc-gui again:
+lines beginning `[xcb]`.** It runs on an older build of one of uv's own
+Pythons. Most only draw jagged text; 3.13.5 stops on some machines. With uv
+0.14.0 or newer, replace the builds; you rarely need to install trlc-gui again:
 
 ```bash
-uv python upgrade 3.13
+uv python upgrade
 ```
 
-If that doesn't help, trlc-gui is installed on another Python: install it
-again with the two commands under
-[Install](#install-update-and-uninstall).
+A virtual environment made on an exact version, such as 3.13.5, stays on it:
+make it again, and install trlc-gui in it.
+
+If that doesn't help, the Python that trlc-gui is installed on has a Tkinter
+without smooth text: install trlc-gui on another Python.
 
 **`trlc-gui` stops with `trlc-gui: cannot load Tkinter:`** and the reason.
 The Python it is installed on has no working Tkinter. If that is Debian's
@@ -123,12 +124,7 @@ own `/usr/bin/python3`, install the package, then start trlc-gui again:
 sudo apt install python3-tk
 ```
 
-For any other Python, install trlc-gui again, on uv's:
-
-```bash
-uv python upgrade 3.13
-uv tool install --managed-python --python 3.13 .
-```
+Otherwise install trlc-gui on a Python that has Tkinter, such as one of uv's.
 
 **`trlc-gui` stops with `trlc-gui: cannot open a window: no font was
 found`.** The machine has no fonts, as can happen without a desktop.
@@ -138,16 +134,15 @@ Install the package that brings one, then start trlc-gui again:
 sudo apt install fontconfig
 ```
 
-**The install fails with `No solution found when resolving
-dependencies`**, saying that `cvc5==1.3.4 has no wheels with a
-free-threading compatible ABI tag`. uv picked a free-threaded Python, which
-trlc doesn't support yet: cvc5 is one of its dependencies. Install on uv's
-Python 3.13:
+**The install fails with `error: externally-managed-environment`.** The
+distribution doesn't let pip install on the system's Python. Use a virtual
+environment, or install with `uv tool install`, as given under
+[Install](#install-update-and-uninstall).
 
-```bash
-uv python upgrade 3.13
-uv tool install --managed-python --python 3.13 .
-```
+**The install fails, and the error names `trlc` or `cvc5`**, such as
+`cvc5==1.3.4 has no wheels with a free-threading compatible ABI tag`. The
+Python isn't 3.11 to 3.14, or is a free-threaded one, which trlc doesn't
+support yet: cvc5 is one of its dependencies. Install on another Python.
 
 **After a system upgrade, `trlc-gui` stops with
 `ModuleNotFoundError: No module named 'trlc_gui'`.** You installed it on
@@ -157,10 +152,14 @@ the system's Python, and the upgrade replaced that. Rebuild it:
 uv tool upgrade --reinstall trlc-gui
 ```
 
+In a virtual environment, make the environment again and install trlc-gui in
+it.
+
 **`trlc-gui: command not found`**, or your shell's equivalent, after a
-successful install. The directory uv puts commands in, usually
-`~/.local/bin`, isn't on your `PATH`; uv warned about it during the
-install. Add it, then open a new terminal:
+successful install. In a virtual environment, activate it. After
+`uv tool install`, the directory uv puts commands in, usually `~/.local/bin`,
+isn't on your `PATH`; uv warned about it during the install. Add it, then
+open a new terminal:
 
 ```bash
 uv tool update-shell
@@ -205,11 +204,10 @@ on.
 ## For developers
 
 The project lives in
-[carby/gate-trial](https://github.com/carby/gate-trial) on GitHub. Only its
-owner changes its master directly. Everyone else is a contributor, who
-proposes changes in pull requests. Steps 5 to 7 say where the two differ.
-
-As a contributor, fork the repository on GitHub first, and clone your fork.
+[carby/gate-trial](https://github.com/carby/gate-trial) on GitHub. Every change
+gets to its master through a pull request and the merge gate, which checks it
+on GitHub and is started by the project's owner. Everyone else is a
+contributor: fork the repository on GitHub first, and clone your fork.
 
 To work on trlc-gui, in a fresh clone:
 
@@ -222,7 +220,7 @@ To work on trlc-gui, in a fresh clone:
    sudo apt install git fontconfig xvfb nodejs npm
    uv python upgrade 3.13
    npm config set prefix ~/.local
-   npm install -g simple-agentic-roadmap-skill@3.1.0
+   npm install -g simple-agentic-roadmap-skill@3.2.0
    ```
 
    If the clone already has a `.venv` made on an older 3.13, delete it; uv
@@ -230,39 +228,11 @@ To work on trlc-gui, in a fresh clone:
 
    The prefix lets npm install into `~/.local/bin`, where uv's installer
    put uv, without root. The roadmap CLI must be the version
-   `roadmap/roadmap.toml` pins, 3.1.0 today. If it isn't installed,
+   `roadmap/roadmap.toml` pins, 3.2.0 today. If it isn't installed,
    `scripts/check` runs that version through `npx`, which needs the
    network.
 
-2. **Make sure the clone has a local master branch**, as the merge gate
-   guards master. A clone whose default branch is another one has none
-   until you switch to it:
-
-   ```bash
-   git switch master
-   ```
-
-   Master has to track the one in carby/gate-trial. In a clone of that
-   repository it already does. In a clone of a fork, make it do so, or it
-   follows the fork's master, which may be old:
-
-   ```bash
-   git remote add github https://github.com/carby/gate-trial.git
-   git fetch github
-   git branch -u github/master master
-   ```
-
-3. **Turn on the merge gate**, once per clone. Git doesn't copy hooks or
-   their settings with a clone:
-
-   ```bash
-   scripts/setup-hooks
-   ```
-
-   From then on, a commit made directly on master is refused, and merging
-   a branch into master runs every check first.
-
-4. **Run every check**, as the merge gate does:
+2. **Run every check**:
 
    ```bash
    scripts/check
@@ -274,6 +244,13 @@ To work on trlc-gui, in a fresh clone:
    missing, which it names. A fresh clone of master passes, so a failure
    there is worth reporting.
 
+   `--since` leaves out the tests that your changes can't affect, as the
+   merge gate does. Name the commit to compare with, usually master's:
+
+   ```bash
+   scripts/check --since master
+   ```
+
    `--python` runs them on another Python: a version that
    `uv python install` has downloaded, such as `3.12`, or the path of an
    interpreter. For example, this runs them on the system's own, which
@@ -283,148 +260,111 @@ To work on trlc-gui, in a fresh clone:
    scripts/check --python /usr/bin/python3
    ```
 
-5. **Work on a branch.** How it gets into master depends on who you are.
-
-   **As a contributor**, update master (step 6), commit on a branch from it,
-   run every check, and push the branch to your fork:
+3. **Install your clone's code** as the `trlc-gui` command, to try a change
+   before it is released. In the clone:
 
    ```bash
-   git switch -c <branch>
-   git commit
-   scripts/check
-   git push -u origin <branch>
+   uv python upgrade 3.13
+   uv tool install --managed-python --python 3.13 .
    ```
 
-   Then open a pull request against master of carby/gate-trial. The merge
-   gate checks every commit, so each one has to pass on its own, not only
-   the last. Don't merge the branch into your own master, which follows the
-   repository's. The pull request needs an approving review of its latest
-   commits, by someone other than whoever pushed them last, and the owner
-   takes it in.
-
-   **As the owner**, merge the branch from a checkout of master that has no
-   uncommitted changes, then push the result:
+   The first command is for smooth text: it downloads uv's Python 3.13, about
+   30 MB, or replaces an older build of it. To install on the system's Python
+   instead:
 
    ```bash
-   scripts/merge <branch>
-   git push
+   uv tool install --no-managed-python --python "$(command -v python3)" .
    ```
 
-   It rebases a branch that is behind master, then merges it with the
-   checks; the merge only completes if they pass. A commit skips tests that
-   already passed with the same content, and the merge says so: all of them
-   if it changes only `docs/`, those in `tests/process/` if it changes only
-   `src/`, and the others if it changes only `scripts/`. To run everything
-   anyway:
+   Update it to the clone's current code, and uninstall it, with:
 
    ```bash
-   CI_FULL=1 scripts/merge <branch>
+   uv tool upgrade --reinstall trlc-gui
+   uv tool uninstall trlc-gui
    ```
 
-   A commit that fails stops the merge and leaves it in progress. Run `git
-   merge --abort`, fix the commit on the branch and merge again. If the
-   failure wasn't the commit's fault, run it again instead:
+   Keep `--reinstall`: the version in a clone is always 0.0.0, a placeholder,
+   so without it uv may keep the code it built before. uv may still say
+   `Nothing to upgrade`; the new code is installed anyway. `uv build` builds
+   the wheel and the source distribution.
+
+4. **In a clone of a fork**, make master follow carby/gate-trial, and have git
+   push to your fork:
 
    ```bash
-   CI_FULL=1 git commit
+   git remote add github https://github.com/carby/gate-trial.git
+   git fetch github
+   git branch -u github/master master
+   git config remote.pushDefault origin
    ```
 
-   To take in a pull request, don't use GitHub's merge button, which skips
-   the merge gate: follow
-   [the use cases](docs/process/use-cases.md#3-github-repository), and read
-   the commits before anything runs them.
-
-6. **Update master from the remote**, which is carby/gate-trial. Only
-   the owner can push master to it, or move it back. To update, on master,
-   with your changes committed or stashed:
+5. **Propose a change.** Work on a branch from the newest master, with as many
+   commits as you like. When it is done, write a message that says all that the
+   change does: a title, an empty line and a description. Then, on that branch:
 
    ```bash
-   git pull --ff-only
+   scripts/squash-and-push -F <file with the message>
    ```
 
-   It runs no checks and makes no merge commit. While master can be
-   updated this way, every merge into it is refused, so update before you
-   merge. Without the network, `git merge --ff-only @{upstream}` updates
-   to what was last fetched.
-   [Diagram 5](docs/process/activity-diagrams.md#5-update-master-from-the-remote)
-   gives the reasons for what follows.
+   It makes one commit of the branch on top of the newest master, runs
+   `scripts/check` on that commit, without the tests that the change can't
+   affect, and pushes it only if all pass. Your branch stays as
+   it is. It needs git 2.38 and `python3` 3.11, or newer. With `--no-push` it stops before the push,
+   so that you can look at the commit first; the command without it then pushes
+   that commit.
 
-   **A plain `git pull` says `Refused: master is behind the remote's
-   master`.** Abort the merge it started, then update:
+   Then open a pull request against master of carby/gate-trial. Its title and
+   description become the message of the commit on master, so a pull request
+   without a description is refused. GitHub checks the newest
+   commit in the same way; for a fork, once the owner has allowed it. A pull request of
+   several commits is refused when it is to be merged. GitHub's web page adds
+   a commit for each change made there, so squash those too.
+
+   The merge gate works out whether the change raises the major, minor or patch
+   part of the next version, and says so on the pull request. If that is wrong,
+   put a line such as `Release: minor` in the commit message and the
+   description. Only the owner may ask for `major`.
+
+   After a review, commit on the same branch and run `scripts/squash-and-push`
+   again, also when master has moved. Without `-F` it uses the last message. If
+   the message changes, change the title and the description too.
+
+6. **Merge a pull request**, as the owner. This needs `python3` 3.11 or newer,
+   and [GitHub's CLI](https://cli.github.com/), `gh`, logged in as the owner
+   (`gh auth login`). See that the pull request is one commit, and for someone
+   else's, approve that commit on GitHub. Then:
 
    ```bash
-   git merge --abort
-   git pull --ff-only
+   scripts/merge <number>
    ```
 
-   **git says `Not possible to fast-forward`.** After a plain `git pull`,
-   it is `divergent branches`, `master's tip isn't an ancestor`, or, if
-   you pull with rebase, a refusal that leaves a rebase in progress. Both
-   your master and the remote's have moved on. If `git status` shows a
-   merge in progress, run `git merge --abort` first; if a rebase, `git
-   rebase --abort`. List your local merges, oldest first, then move master
-   back to where the two parted, update, and merge those branches again in
-   that order:
+   It starts the merge gate for the newest commit, waits, and says how it
+   went. The gate checks it all again, and makes the pull request one
+   commit on master. **If the change is one that users get, merging it also
+   publishes a new version on PyPI**, which can't be replaced afterwards. The
+   gate takes one pull request at a time and refuses one that
+   is behind master or has several commits: then run
+   `scripts/squash-and-push` again, and start the gate again.
+   [The merge gate](https://github.com/carby/gate-trial/blob/master/docs/process/merge-gate.md)
+   describes all of it.
+
+7. **Update master** with `git pull --ff-only`.
+
+   **In a clone from before 2026-12-28 that ran `scripts/setup-hooks`**, turn
+   its git hooks off before the first update:
 
    ```bash
-   git log --reverse --merges --first-parent @{upstream}..master
-   git reset --keep $(git merge-base master @{upstream})
-   git pull --ff-only
-   scripts/merge <branch>
+   git config --unset core.hooksPath
+   git config --unset branch.master.mergeOptions
+   rm -r "$(git rev-parse --git-common-dir)/ci-hooks"
    ```
 
-   To bring back a branch you have deleted, run
-   `git branch <name> <merge commit>^2` for its merge in that list.
+   Otherwise the update is refused, with advice to merge and push that no
+   longer holds: don't follow it.
 
-   **`Refused: the remote's master has commits that were made directly on
-   it`.** Only the owner can fix this: as a contributor, report it in an
-   issue. The owner merges the remote's master through the gate, then
-   pushes. This runs the checks on every commit the clone lacks, not only
-   the direct one. The reset drops changes you had staged:
-
-   ```bash
-   git reset --merge
-   git merge --no-ff @{upstream}
-   git push
-   ```
-
-   If the checks fail, don't push. Run `git merge --abort`, move the
-   remote's master back, which only the owner can, and bring the change in
-   again on a branch.
-
-   **The refusal says master `must track the remote's master`**, or git
-   says `There is no tracking information`. Make master track it, then
-   update. The reset puts back the files a refused pull left behind, and
-   drops changes you had staged:
-
-   ```bash
-   git reset --merge
-   git fetch <remote>
-   git branch -u <remote>/master master
-   git pull --ff-only
-   ```
-
-   **`git pull --ff-only` is refused and suggests
-   `git merge --no-ff <branch>`.** Your clone's master has the gate from
-   before it allowed this update. Put master's files back, and list the
-   commits made directly on the remote's master:
-
-   ```bash
-   git reset --merge
-   git log --oneline --first-parent --no-merges master..@{upstream}
-   ```
-
-   If it lists none, turn the hooks off for one command, this once. If it
-   lists any, they skipped the gate: merge the remote's master as above
-   instead.
-
-   ```bash
-   git -c core.hooksPath=/dev/null pull --ff-only
-   ```
-
-7. **Set up the GitHub repository**, as the owner. This needs `python3`
-   3.11 or newer, and [GitHub's CLI](https://cli.github.com/), `gh`, logged
-   in as the owner (`gh auth login`):
+8. **Set up the GitHub repository**, as the owner, with the tools of step 6
+   and from an up-to-date master, since the settings are those in the
+   script:
 
    ```bash
    scripts/setup-github
@@ -432,7 +372,7 @@ To work on trlc-gui, in a fresh clone:
    ```
 
    The first gives carby/gate-trial the settings listed in
-   [diagram 6](docs/process/activity-diagrams.md#6-apply-the-github-settings),
+   [diagram 6](https://github.com/carby/gate-trial/blob/master/docs/process/activity-diagrams.md#6-apply-the-github-settings),
    changing only those that differ. The second changes nothing: it names
    each setting that differs, and fails if any does, so it also shows what
    was changed on the web page. Run the first again when the settings in
@@ -448,8 +388,14 @@ To work on trlc-gui, in a fresh clone:
    gh secret set GATE_APP_KEY --repo carby/gate-trial --env gate < key.pem
    ```
 
-To build the wheel and the source distribution into `dist/`, run
-`uv build`. Installing doesn't need it.
+   The release pipeline needs a deploy key, as the secret `RELEASE_KEY` in the
+   environment `pypi`. If it is missing, the script gives the commands that make
+   it.
+
+   To repair master, or a gate too broken to merge its own repair, turn the
+   ruleset `master` off on GitHub, under *Rulesets* in the repository's
+   settings, push the repair, and turn it on again with
+   `scripts/setup-github`.
 
 Where things are:
 

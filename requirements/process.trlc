@@ -9,81 +9,28 @@ import TRLC_GUI
 section "Development process" {
 
   TRLC_GUI.Requirement Continuous_Integration {
-    description = "Every commit that lands on the master branch shall be checked automatically, without the developer starting it, by a CI run that runs the TRLC checks on the requirements, the roadmap check and the automated tests, except tests that Skip_Unaffected_Tests lets it skip, and the run shall fail if any of them fails."
+    description = "Every change shall be checked automatically before it lands on the master branch, by a CI run that runs the TRLC checks on the requirements, the roadmap check and all the automated tests, except those that Skip_Unaffected_Tests lets it skip, and the run shall fail if any of them fails."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "A requirement is only done when its test passes on the committed code, not only in someone's working tree. Checking automatically makes that visible, so a roadmap item can be closed on a green run. Where the run happens is left open: for now it is on the developer's own computer, and a hosted service can take it over later."
-    verified_without_test = "Inspection and demonstration: the git hooks are reviewed, and a merge that breaks each check in turn is seen to fail the CI run. A test can't run the hooks that run it."
+    rationale   = "A requirement is only done when its test passes on the committed code, not only in someone's working tree. Checking automatically makes that visible, so a roadmap item can be closed on a green run. Check_Pipeline and Hosted_Merge_Gate say when the run happens, and where."
+    verified_without_test = "Inspection and demonstration: scripts/check and the workflows are reviewed, and a change that breaks each check in turn is seen to fail the CI run. A test can't run the command that runs it."
   }
 
   TRLC_GUI.Requirement Run_CI_Locally {
     description = "A developer shall be able to start every automated test, and every other check that the CI run performs, by hand with a single command that needs nothing from a CI service, and the CI run shall perform its checks through that same command."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "A failure should be found and fixed before committing, not after, so no test may depend on the CI environment. One command for both keeps the checks run by hand and the CI run from drifting apart, also once the CI run moves to a hosted service."
+    rationale   = "A failure should be found and fixed before pushing, not after, so no test may depend on the CI environment. One command for both keeps the checks run by hand and the CI run from drifting apart. GitHub's machines are of one kind, so a run by hand is also how the checks run on Debian and under WSL."
     derived_from = [Continuous_Integration]
-    verified_without_test = "Inspection and demonstration: the git hooks are reviewed to only call scripts/check, and the command run by hand is seen to give the same result as the CI run of the same commit, apart from tests that Skip_Unaffected_Tests lets the CI run skip, and from a test that reads a path the requirement says none does, which only the CI run fails."
-  }
-
-  TRLC_GUI.Requirement Test_Every_Master_Commit {
-    description = "Every commit that lands on the master branch, whether committed directly or merged, shall have the full automated test suite run on that exact commit, and the result shall be recorded against the commit. A group of tests that Skip_Unaffected_Tests lets a commit skip shall instead take over its earlier result, and the commit's record shall name, for each such group, the commit it was run on. A merge commit whose tree is the same as that of the one commit it merges, because the commit at the tip of master was an ancestor of that commit, may instead take over the result recorded for that commit. A commit that master gets from the remote's master, as Update_From_Remote allows, need not be run or recorded again in the clone that gets it."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Must
-    rationale   = "Checking only the newest commit, as hosted CI often does for a push of several commits, lets a broken commit hide behind its fix. Testing every commit keeps every point in master's history working, which git bisect and reverting a single commit rely on. A merge commit with the same tree as a commit already tested holds exactly the code that run tested, so running the suite on it again would only repeat that run. The same goes for a commit that changes nothing the tests read, and naming the commit that was run keeps the record honest about it."
-    derived_from = [Continuous_Integration]
-    verified_without_test = "Inspection and demonstration: the git hooks are reviewed, and a merge bringing two commits that change src onto master is seen to give each of them, and the merge commit, a test run recorded in its git note; a merge that could have been a fast-forward, of a commit with a passing run recorded, is seen to give the merge commit that run's result."
-  }
-
-  TRLC_GUI.Requirement Merge_Gate {
-    description = "Changes shall reach the master branch only through a merge from another branch, or by a fast-forward to the remote's master as Update_From_Remote describes; a commit made directly on master shall be refused; and a merge into master shall complete only when the CI runs of the merged result and of every commit it brings onto master have passed. When the commit at the tip of master is an ancestor of the one commit being merged, so that the merge could have been a fast-forward, and that commit already has a passing CI run recorded against it, the merged result shall not be run again: the merge shall complete on that recorded run."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Must
-    rationale   = "A check that runs after a commit lands can only report a broken master, not prevent it. Checking before the merge keeps every commit on master working, and refusing direct commits leaves the merge as the only way in for new changes. When the merge could have been a fast-forward, the merged result has exactly the tree of the commit merged, so a run of it would repeat a run that already passed and only make the merge slower. Only a run recorded by the CI run counts, not a run by hand, because only that run is known to have checked a clean tree of exactly that commit."
-    derived_from = [Continuous_Integration, Test_Every_Master_Commit]
-    verified_without_test = "Inspection and demonstration: the git hooks are reviewed, a direct commit on master is seen to be refused, a merge with one failing commit is seen not to complete, and a merge that could have been a fast-forward, of a commit with a passing CI run recorded, is seen to complete without a new run."
+    verified_without_test = "Inspection and demonstration: the workflows are reviewed to only call scripts/check, and the command run by hand, with the same tests skipped, is seen to give the same result as the CI run of the same commit."
   }
 
   TRLC_GUI.Requirement Skip_Unaffected_Tests {
-    description = "The CI run shall not run the automated tests and the coverage check on a commit if they last ran on a commit that had the same of everything that can affect them, and are recorded as passed there: the commit shall take over that result. Everything in the commit can affect them, except CLAUDE.md, the text of LICENSE and the top-level folders docs, lobster, requirements and roadmap, though the file roadmap/roadmap.toml can; so can the check command and the platform. The tests shall still run if the developer asks for a full run. Every other check shall still run on the commit."
+    description = "On a commit that differs from the tip of master only in files that can't affect a group of the automated tests, Check_Pipeline, the merge gate and the command of Squash_Before_Push shall skip that group. The groups are the process tests, in tests/process, and the application's tests, which are all the others, together with the check of Code_Coverage. A file can affect a group if one of its tests, or anything that such a test runs, reads the file, or if the file decides how or on what machine the group is run. A file that isn't known to be unable to affect a group shall count as able to. Every other check shall still run, and the result shall name each group that was skipped. A developer who runs scripts/check by hand shall get every test, unless they ask it to skip these."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Should
-    rationale   = "A merge runs the full suite on every commit it brings in, which takes a minute or two for each, and a change to a document can't break a test that reads no document. Of the 265 commits on master that weren't merges on 2026-12-24, 124 changed only CLAUDE.md or these folders. Only the tests and the coverage they measure are worth skipping: the other checks take a few seconds together, and they are the ones that read these folders. Whole top-level folders are the simplest rule that gives most of the gain; working out which tests a change in src affects is left out, since a mistake there would let a broken commit through. The list names what is safe to skip, not what must run, so a folder nobody thought of costs time rather than a missed failure. README.md isn't on it, because tests read it, nor is roadmap/roadmap.toml, for the same reason. A test does need LICENSE to be there, but not what it says, and removing it still makes the tests run. A check run by hand has no earlier result to rely on, so scripts/check still runs everything. Looking for the same content, not at the parent commit, lets the rule move to GitHub, whose clones have neither the parent nor the recorded results."
-    derived_from = [Merge_Gate, Test_Every_Master_Commit]
-  }
-
-  TRLC_GUI.Requirement Skip_Tests_By_Group {
-    description = "The CI run shall apply Skip_Unaffected_Tests separately to two groups of the automated tests, each with a recorded result of its own: the process tests, which are those in tests/process, and the application's tests, which are all the others, together with the coverage check. Besides what Skip_Unaffected_Tests names, the folder src and the application's tests cannot affect the process tests; and the folders scripts and .githooks, the files README.md and roadmap/roadmap.toml, and the process tests cannot affect the application's tests."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Should
-    rationale   = "The process tests check the merge gate, the scripts and README.md, not the application, so a change in src can't break them, and a change to the gate can't break the application. Of the 282 commits on master that weren't merges on 2026-12-25, 89 changed, apart from documents, only src and its tests, and 36 only the scripts, the hooks, README.md or their tests. Two groups that lie in folders of their own are simple to tell apart. What both depend on, such as pyproject.toml, uv.lock and tests/conftest.py, and any file or folder nobody thought of, makes both run. The coverage goes with the application's tests, since only they run its code."
-    derived_from = [Skip_Unaffected_Tests, Code_Coverage]
-  }
-
-  TRLC_GUI.Requirement Rebase_Before_Merge {
-    description = "The merge gate shall include a merge command, scripts/merge, that merges a named branch into master. When the commit at the tip of master is not an ancestor of the tip of the branch being merged, and Update_From_Remote doesn't refuse the merge, scripts/merge shall first rebase the branch onto master, so that the branch points at the rebased commits, and the merge gate shall then run the CI run on every rebased commit before the merge completes. If the rebase stops on a conflict, the merge shall not complete and the branch shall be left as it was. A merge into master of a commit that the commit at the tip of master is not an ancestor of, made without scripts/merge, shall be refused."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Must
-    rationale   = "A branch based on an older master was checked against code that master no longer has. Each rebased commit holds a different tree from the one that passed, so the earlier runs say nothing about it, and the tests must run again on the real difference. Rebasing is how this project brings a branch up to date, rather than merging master into it, and after the rebase the merge is one that could have been a fast-forward, so the run of the rebased tip stands for the merged result (Merge_Gate). A conflict needs the developer, so the gate stops rather than guessing. The rebase is the merge command's part of the gate, not a git hook's: a hook runs inside a merge whose commits git has already chosen, so it can't swap in the rebased ones. Refusing an out-of-date merge made any other way keeps the rebase from being skipped."
-    derived_from = [Merge_Gate, Test_Every_Master_Commit]
-    verified_without_test = "Inspection and demonstration: scripts/merge and the git hooks are reviewed, a merge with scripts/merge of a branch based on an older master is seen to rebase the branch, run the CI run on each rebased commit and complete with the rebased commits on master, a merge with scripts/merge whose rebase conflicts is seen not to complete, with the branch unchanged, and a plain git merge of a branch based on an older master is seen to be refused."
-  }
-
-  TRLC_GUI.Requirement Update_From_Remote {
-    description = "A developer shall be able to update a clone's master branch from the remote's with git pull --ff-only, with no CI run and no merge commit. Master shall fast-forward only to exactly the tip, as last fetched, of the remote's master branch that it tracks, and only if the commits it lacks on that branch's first-parent line are all merge commits; any other fast-forward of master shall be refused. When the local master has commits that the remote's lacks, the update shall stop and change nothing. When a commit was made directly on the remote's master, a merge of its tip through the merge gate shall be able to bring it in. While master can be updated this way, a merge into it shall be refused, with the command that updates it."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Must
-    rationale   = "Clones share master through a remote, and what the remote's master holds was merged somewhere already, normally through that clone's gate. Merging it as if it were a branch runs every one of its commits again, and the extra merge commit makes the two masters diverge. The remote runs no checks of its own, so its master is trusted rather than verified. The gate leaves a merge commit for every change, so a commit made directly on the remote's master shows that the gate was skipped, and it gets in only through a merge, which checks it. A merge commit that was pushed unchecked can't be told apart from a checked one: a hosted merge gate closes that gap later. Merging a branch while master is behind would run the remote's commits again or make the masters diverge, so the update comes first."
-    derived_from = [Merge_Gate, Test_Every_Master_Commit]
-    verified_without_test = "Inspection and demonstration: the git hooks and scripts/merge are reviewed; in a throwaway clone, a master behind the remote's is seen to move to exactly its tip with no CI run and no merge commit, a merge into a master that is behind is seen to be refused, and a fast-forward to a local branch, to another remote branch, and to a remote's master that a direct commit was pushed to is seen to be refused; that direct commit is seen to come in through a merge that the gate checked, and an update of a master that has diverged from the remote's is seen to stop with nothing changed."
-  }
-
-  TRLC_GUI.Requirement Protected_Remote_Master {
-    description = "For everyone except the repository's owner, the project's GitHub repository shall accept a change to its master branch only through a pull request that has an approving review of its latest commits, by someone other than whoever pushed them last, and is merged with a merge commit, and shall refuse a force push to master and the deletion of master."
-    kind        = TRLC_GUI.Kind.Constraint
-    priority    = TRLC_GUI.Priority.Must
-    rationale   = "The merge gate lives in each clone, so it can't stop a push to the remote's master from a clone without it. A merge commit for each change is what Update_From_Remote recognises a gated change by, so squashed and rebased merges are ruled out. Without the review, anyone with write access could open a pull request and merge it at once, unread. The owner is excepted because GitHub runs no checks yet: a merge made there would skip Merge_Gate, so until a hosted gate exists the owner merges with scripts/merge and pushes the result. The exception for force pushes and deletion is to be reconsidered when the project gets more contributors."
-    derived_from = [Merge_Gate, Update_From_Remote]
-    verified_without_test = "Inspection: after scripts/setup-github has been run, scripts/setup-github --check finds no difference, and the rules that GitHub reports as active for master are reviewed. Only a second account with write access could be seen to be refused."
+    rationale   = "A change to a document can't break a test that reads no document, yet waiting for the tests is most of the time a change takes to reach master. Everything on master has passed the gate, so a test that reads only what master has too can tell nothing new. Counting an unknown file as able to affect the tests means that one nobody thought of costs time rather than a missed failure. Working out which tests a change in src affects is left out, since a mistake there would let a broken change through."
+    derived_from = [Continuous_Integration, Hosted_Merge_Gate]
   }
 
   TRLC_GUI.Requirement Repository_Settings {
@@ -91,7 +38,7 @@ section "Development process" {
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Should
     rationale   = "Settings made by hand on a web page can't be reviewed or repeated, and nobody notices when one changes. A command in the repository solves all three."
-    derived_from = [Protected_Remote_Master]
+    derived_from = [Hosted_Merge_Gate]
   }
 
   TRLC_GUI.Requirement Requirements_Traceability {
@@ -104,7 +51,7 @@ section "Development process" {
   }
 
   TRLC_GUI.Requirement Code_Coverage {
-    description = "The CI run shall measure the branch coverage of the application's code by the application's tests, except on a commit where Skip_Unaffected_Tests lets it skip them, and shall fail if it is below 98%."
+    description = "The CI run shall measure the branch coverage of the application's code by the application's tests, and shall fail if it is below 98%, unless Skip_Unaffected_Tests lets it skip those tests."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
     rationale   = "Untested code is where a requirement can be broken without any test noticing. A fixed threshold, checked on every run, keeps the coverage from slipping as the application grows; the few lines that can't be tested reasonably are excluded explicitly, with a reason, rather than lowering the threshold."
@@ -115,19 +62,11 @@ section "Development process" {
 
 section "Hosted merge gate" {
 
-  // Not implemented yet: roadmap item hosted-merge-gate. Once these hold,
-  // they replace Test_Every_Master_Commit, Merge_Gate, Skip_Unaffected_Tests,
-  // Skip_Tests_By_Group, Rebase_Before_Merge, Update_From_Remote and
-  // Protected_Remote_Master, which describe the gate in each clone. Those are
-  // removed together with its code. Continuous_Integration, Run_CI_Locally,
-  // Code_Coverage, Repository_Settings and Developer_Guide stay, but refer to
-  // them or to the local gate, and change at the same time.
-
   TRLC_GUI.Requirement Check_Pipeline {
     description = "When commits are pushed to a pull request or to a branch of the project's GitHub repository, except master and any branch of the merge gate's own, the newest of them shall be checked on GitHub with scripts/check, the command that Run_CI_Locally gives a developer, and the result shall be shown on that commit. For a pull request from a fork, this may wait until the owner has allowed it to run."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "The developer learns that a branch is broken while still working on it, without keeping their own computer busy. The newest commit is enough: the ones before it never reach master by themselves, since the gate squashes them (Linear_Master)."
+    rationale   = "The developer learns that a branch is broken while still working on it, without keeping their own computer busy. The newest commit is enough: a branch is squashed into one commit before it is pushed, and the merge gate refuses a pull request of several (Single_Commit_Branch)."
     derived_from = [Continuous_Integration, Run_CI_Locally]
   }
 
@@ -153,6 +92,22 @@ section "Hosted merge gate" {
     priority    = TRLC_GUI.Priority.Must
     rationale   = "A branch based on an older master was checked against code that master no longer has. Refusing it keeps the gate simple: what it checks is exactly what Check_Pipeline checked and what was reviewed, and a conflict is solved by the branch's author. The price is a rebase and another attempt each time master moves, which is acceptable while pull requests are few. When they aren't, this is the first thing to change: see One_Merge_At_A_Time."
     derived_from = [Hosted_Merge_Gate]
+  }
+
+  TRLC_GUI.Requirement Single_Commit_Branch {
+    description = "The merge gate shall refuse a pull request that has more than one commit on top of master, before it runs any check, and the pull request shall say that the branch has to be squashed into one."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "Every commit that gets to GitHub should have been checked, and Check_Pipeline checks only the newest one of a push. A rule in the documentation alone is easily forgotten, and a git hook would have to be turned on in every clone. Refusing at the gate holds for everyone, contributors included."
+    derived_from = [Hosted_Merge_Gate, Check_Pipeline]
+  }
+
+  TRLC_GUI.Requirement Squash_Before_Push {
+    description = "A single command shall make one commit of a branch on top of the newest master, run scripts/check on exactly that commit, and push it as the branch of the pull request only if every check passes. It shall leave the working branch and its commits as they were, and push nothing if a check fails or the branch conflicts with master."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Should
+    rationale   = "Every commit that gets to GitHub should have been checked, as it is there and not as it was in the working tree. Done by hand that is several steps, one of which is easily left out. The merge gate refuses a branch that skipped the squash (Single_Commit_Branch), but only after the push."
+    derived_from = [Single_Commit_Branch, Up_To_Date_Branch, Run_CI_Locally]
   }
 
   TRLC_GUI.Requirement Linear_Master {
@@ -183,7 +138,7 @@ section "Hosted merge gate" {
     description = "The project's GitHub repository shall refuse every change to master that the merge gate didn't make, force pushes and deletion included, also from the repository's owner. To repair master or the gate, the owner may suspend this; README.md shall say how, and scripts/setup-github shall restore it."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "A gate that can be passed by is only advice. Until the hosted gate has been seen to work, the owner has to be able to push to master, so this comes last. GitHub can't refuse the owner's pushes and still allow the owner's force pushes, and such an exception would be a way round the gate. A gate that is broken can't merge its own repair, since it runs as defined on master, so there has to be a way to suspend the rule. It stops mistakes, not an owner who means to pass the gate by."
+    rationale   = "A gate that can be passed by is only advice. GitHub can't refuse the owner's pushes and still allow the owner's force pushes, and such an exception would be a way round the gate. A gate that is broken can't merge its own repair, since it runs as defined on master, so there has to be a way to suspend the rule. It stops mistakes, not an owner who means to pass the gate by."
     derived_from = [Hosted_Merge_Gate, Repository_Settings]
   }
 }
@@ -191,31 +146,31 @@ section "Hosted merge gate" {
 section "Getting started" {
 
   TRLC_GUI.Requirement Getting_Started_Guide {
-    description = "The repository shall have a README.md at its root that tells a new user: (1) what trlc-gui is; (2) that it runs on Linux, including WSL, and which Python versions it works on, not counting free-threaded builds; (3) what must be on the machine before installing, with the lowest uv version whose Python smooths text, the command that replaces an older Python that uv has, what happens without them, and that it needs a display; (4) the supported commands that install it on the Python uv provides, update it to newer code and uninstall it, and, as an alternative, the one that installs it on the system's Python, which must be of a version in (2) and have Tkinter; (5) the command that starts it on a directory of TRLC files; (6) for each known problem in installing it, first starting it, or starting it after the Python it was installed on was replaced, what the user sees, such as an error or jagged text, and the command that fixes it, or the package to install, by its Debian name; and (7), after the installation instructions, why trlc-gui is a Python application with a Tkinter user interface. Outside (6), these parts shall name no Linux distribution. Every command it gives for (4) and (5), and every one in (6) that is run on the Linux machine itself, shall work, as given, on Debian."
+    description = "The repository shall have a README.md at its root that tells a new user: (1) what trlc-gui is; (2) that it runs on Linux, including WSL, and which Python versions it works on, not counting free-threaded builds; (3) what must be on the machine before installing: a Python of a version in (2) with Tkinter, how to get one if the system has none, uv for the install on the system's Python, and a display; (4) the commands of Install_From_PyPI; (5) the command that starts it on a directory of TRLC files; (6) for each known problem in installing it, first starting it, or starting it after the Python it was installed on was replaced, what the user sees, such as an error or jagged text, and the command that fixes it, or the package to install, by its Debian name; and (7), after the installation instructions, why trlc-gui is a Python application with a Tkinter user interface. Outside (6), these parts shall name no Linux distribution. Every command it gives for (4) and (5), and every one in (6) that is run on the Linux machine itself, shall work, as given, on Debian."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "Command_Line_Launch promises a command that starts like any installed program, but a working install needs two things nobody would guess: a uv new enough that its Python smooths text, and options that name that Python, since uv may otherwise choose another (Local_Build_And_Install). The README is the first and often only thing a new user reads, so it is where those belong. What a user has to know is which Python versions work, not which distribution ships which: uv brings the Python, so the instructions are the same everywhere. Debian is the reference that the commands are held to; a user of a distribution far from it is used to finding the matching package (roadmap decision of 2026-12-24). An install command that has stopped working is worse than none, so the commands are held to working as given. Updating needs its own command: the version is fixed at 0.1.0 until releases begin, so uv may keep the code it built before, unless the command tells it to rebuild. Missing fonts, or a missing Tkinter on the system's Python, show only when trlc-gui first starts, not while it installs, so known problems cover the first start too. trlc-gui says nothing about text that isn't smoothed, so the README is the only place that tells how to get it smooth. Upgrading a distribution replaces its Python under a trlc-gui installed on it, which then can't find its own modules, so it can't print a hint itself. The choice of Python and Tkinter surprises users who expect a web or Qt application, and the README is where they look for why. In short: trlc's command line has no output that a GUI could build on (Use_TRLC_API says why), so a GUI in another language would need its own TRLC parser, which Use_TRLC_API rules out; the GUI therefore uses trlc's Python package, and Tkinter, being part of Python's standard library, keeps the dependencies to trlc alone (Minimal_Dependencies, Tkinter_GUI)."
+    rationale   = "Command_Line_Launch promises a command that starts like any installed program, but a working install needs things nobody would guess: a Python with Tkinter, which a distribution may have in a package of its own, and, since distributions refuse a plain pip install outside a virtual environment, another way to install on the system's Python (Install_From_PyPI). The README is the first and often only thing a new user reads, so it is where those belong. What a user has to know is which Python versions work, not which distribution ships which, so the instructions are the same everywhere. Debian is the reference that the commands are held to; a user of a distribution far from it is used to finding the matching package (roadmap decision of 2026-12-24). An install command that has stopped working is worse than none, so the commands are held to working as given. Missing fonts, or a missing Tkinter on the system's Python, show only when trlc-gui first starts, not while it installs, so known problems cover the first start too. trlc-gui says nothing about text that isn't smoothed, so the README is the only place that tells how to get it smooth. Upgrading a distribution replaces its Python under a trlc-gui installed on it, which then can't find its own modules, so it can't print a hint itself. The choice of Python and Tkinter surprises users who expect a web or Qt application, and the README is where they look for why. In short: trlc's command line has no output that a GUI could build on (Use_TRLC_API says why), so a GUI in another language would need its own TRLC parser, which Use_TRLC_API rules out; the GUI therefore uses trlc's Python package, and Tkinter, being part of Python's standard library, keeps the dependencies to trlc alone (Minimal_Dependencies, Tkinter_GUI)."
     derived_from = [TRLC_GUI.Command_Line_Launch, TRLC_GUI.Use_TRLC_API, TRLC_GUI.Tkinter_GUI]
-    verified_without_test = "Inspection and demonstration: README.md is reviewed against items (1) to (7), and in fresh containers of the official Python images, with only what (3) names installed, and Xvfb with a screenshot taken for the display, each command in (4) and (5) is run as written, the install on the system's Python in the image of each version in (2), and the trlc-gui command it installs is seen to open a project; each problem in (6) that a container can reproduce is reproduced and its fix run, and the others are reviewed."
+    verified_without_test = "Inspection and demonstration: README.md is reviewed against items (1) to (7), and in fresh containers of the official Python images, with only what (3) names installed, and Xvfb with a screenshot taken for the display, each command in (4) and (5) is run as written, in the image of each version in (2), and the trlc-gui command it installs is seen to open a project; each problem in (6) that a container can reproduce is reproduced and its fix run, and the others are reviewed."
   }
 
   TRLC_GUI.Requirement Developer_Guide {
-    description = "README.md shall tell a developer how to start working on trlc-gui from a fresh clone: the tools to install, that the clone needs a local master branch, the command that turns on the merge gate in the clone, the command that runs every check (scripts/check), the command that merges a branch into master (scripts/merge), the command that updates master from the remote (git pull --ff-only) and what to do when it is refused, how someone other than the repository's owner proposes a change, the command that applies and checks the settings of the GitHub repository (scripts/setup-github), and where the requirements, the test plan and the roadmap are."
+    description = "README.md shall tell a developer how to start working on trlc-gui from a fresh clone: the tools to install, the command that runs every check (scripts/check), the commands of Local_Build_And_Install, how to propose a change in a pull request, and that its title and description become the commit on master, the command with which the owner has the merge gate merge it (scripts/merge), the command that updates master from GitHub, the command that applies and checks the settings of the GitHub repository (scripts/setup-github), and where the requirements, the test plan and the roadmap are."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Should
-    rationale   = "The merge gate only works in a clone where scripts/setup-hooks has been run, and scripts/check stops before any step when uv, Xvfb or the pinned roadmap CLI is missing; the roadmap CLI comes from npm, so Node.js is needed as well as git. The checks run on a Python that uv provides, which must be downloaded first, by a uv new enough that it smooths text. Without a local master branch, which a clone whose default branch is another one lacks, the git hooks treat the clone as having nothing to protect and do nothing. These are easy to miss without being told, and a developer who misses them commits to master unchecked or can't run the checks at all."
-    derived_from = [Run_CI_Locally, Merge_Gate, Rebase_Before_Merge, Update_From_Remote, Protected_Remote_Master, Repository_Settings]
-    verified_without_test = "Inspection and demonstration: README.md is reviewed against this list, and on a fresh clone, following it is seen to turn on the merge gate and give a passing scripts/check."
+    rationale   = "scripts/check stops before any step when uv, Xvfb or the pinned roadmap CLI is missing; the roadmap CLI comes from npm, so Node.js is needed as well as git. The checks run on a Python that uv provides, which must be downloaded first, by a uv new enough that it smooths text. The merge gate refuses a branch that is behind master and a pull request without a description. These are easy to miss without being told."
+    derived_from = [Run_CI_Locally, Hosted_Merge_Gate, Up_To_Date_Branch, Linear_Master, Repository_Settings]
+    verified_without_test = "Inspection and demonstration: README.md is reviewed against this list, and on a fresh clone, following it is seen to give a passing scripts/check."
   }
 }
 
 section "Packaging and installation" {
 
   TRLC_GUI.Requirement Local_Build_And_Install {
-    description = "From a clone of the repository, on a machine with uv, git and network access to the package index and to uv's Python builds: a single uv command shall build trlc-gui into a wheel and a source distribution; a single uv tool install command, naming the clone and the version of a Python that uv provides, shall install the trlc-gui command on that Python, as Python_With_Tk requires; the same command, naming another Python interpreter that Python_With_Tk allows instead, shall install it on that one; a single uv command shall update the installed command to the clone's current code, on the same Python; and a single uv command shall uninstall it. The install shall take the dependencies from the package index, within the version ranges in pyproject.toml."
+    description = "From a clone of the repository, on a machine with uv, git and network access to the package index and to uv's Python builds: a single uv command shall build trlc-gui into a wheel and a source distribution; a single uv tool install command, naming the clone and the version of a Python that uv provides, shall install the trlc-gui command on that Python; the same command, naming another Python interpreter that Python_With_Tk allows instead, shall install it on that one; a single uv command shall update the installed command to the clone's current code, on the same Python; and a single uv command shall uninstall it. The install shall take the dependencies from the package index, within the version ranges in pyproject.toml."
     kind        = TRLC_GUI.Kind.Constraint
     priority    = TRLC_GUI.Priority.Must
-    rationale   = "trlc-gui will be published on PyPI (roadmap decision of 2026-12-18), but not until a hosted CI can publish it, so until then a clone is the only way to get it, for users as well as developers. uv tool install ignores the project's own uv settings, so the install command itself must say which Python: left to choose, uv can take the distribution's, which may lack Tkinter or be too old or too new, or a free-threaded one, which trlc's cvc5 dependency has no wheels for. The version named is 3.13, not the newest: asked for 3.14, uv takes a free-threaded 3.14 if it is the one the machine has (seen on 2026-12-24). The dependencies come from the index, not from uv.lock, as they will for an install from PyPI, so the local install tries out the published one; uv.lock holds only the project's own environment. Building the same wheel that PyPI will later get keeps the two the same. Offline and air-gapped installs are not covered."
+    rationale   = "Users install trlc-gui from PyPI (Install_From_PyPI); installing from a clone is for developers, who want to try a change before it is released. uv tool install ignores the project's own uv settings, so the install command itself must say which Python: left to choose, uv can take the distribution's, which may lack Tkinter or be too old or too new, or a free-threaded one, which trlc's cvc5 dependency has no wheels for. The version named is 3.13, not the newest: asked for 3.14, uv takes a free-threaded 3.14 if it is the one the machine has (seen on 2026-12-24). The dependencies come from the index, not from uv.lock, as they will for an install from PyPI, so the local install tries out the published one; uv.lock holds only the project's own environment. Building the same wheel that PyPI will later get keeps the two the same. Offline and air-gapped installs are not covered."
     derived_from = [TRLC_GUI.Command_Line_Launch, TRLC_GUI.Python_With_Tk]
   }
 
@@ -225,5 +180,56 @@ section "Packaging and installation" {
     priority    = TRLC_GUI.Priority.Must
     rationale   = "Without a license nobody else may use or pass on trlc-gui. The loader has a copy of part of trlc, and the application runs on trlc (Use_TRLC_API), which is licensed under the GPL, version 3 or later, so trlc-gui has to be passed on under that license's terms. The same version, or later, as trlc lets code move both ways. The GPL asks for its text to go with every copy, and for changed code to say that it was changed, and when. The source files have no license header each: the file, the metadata and README.md say it once."
     derived_from = [TRLC_GUI.Use_TRLC_API, Local_Build_And_Install]
+  }
+
+  TRLC_GUI.Requirement Package_Contents {
+    description = "The wheel shall contain the application's modules, the trlc-gui command and the license, and nothing else but its metadata. The source distribution shall contain what is needed to build that same wheel. The metadata of both shall give a one-line description, README.md as the long description, the supported platform and Python versions, and links to the repository and its issues. Every link in README.md shall work on PyPI's page too."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "PyPI's page is made from the metadata, and is all that many users see before they install. A file on PyPI can't be changed, so the metadata has to be right before the first release. PyPI doesn't have the repository's other files, so a relative link in README.md leads nowhere there."
+    derived_from = [License]
+  }
+
+  TRLC_GUI.Requirement Install_From_PyPI {
+    description = "On any Python that Python_With_Tk allows, a single command shall install the latest release from PyPI: with pip or uv into an existing virtual environment, or with uv tool install on the system's Python. For each of these, a single command shall update it and a single command shall uninstall it. No command shall name a Python version."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "These are the usual ways to install a Python package, so a user need not learn one of trlc-gui's own. trlc-gui works the same on every supported version, so a command that names one would raise a question that doesn't matter, and grow old. Debian and Ubuntu refuse a plain pip install outside a virtual environment (externally-managed-environment); uv tool install uses the system's Python but keeps trlc-gui's packages apart from the distribution's."
+    derived_from = [TRLC_GUI.Command_Line_Launch, TRLC_GUI.Python_With_Tk]
+  }
+}
+
+section "Delivery" {
+
+  TRLC_GUI.Requirement Delivery_Pipeline {
+    description = "Each time the merge gate advances master, a pipeline on GitHub shall start by itself and bring the external services that the project delivers to up to date with that commit, or with a newer one on master. A requirement of its own shall say, for each service, what it gets and which changes lead to a delivery. A delivery that fails shall be shown as failed on the commit, shall not stop a delivery that doesn't depend on it, and shall be completed by running it again or by the next merge."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "Users should get a change without anyone having to remember to deliver it. A delivery made by hand is made differently each time, and gets forgotten. The merge gate has checked the commit already, so the pipeline needs no approval of its own. Several merges in a short time may be delivered together. The pipeline isn't only for the package: releases to PyPI and GitHub are its first delivery (Release_On_Package_Change), and others, such as published documentation, can join it with a requirement each."
+    derived_from = [Hosted_Merge_Gate]
+  }
+
+  TRLC_GUI.Requirement Release_On_Package_Change {
+    description = "If any of these differs from the latest release, the pipeline shall make a new release: src/, LICENSE, or the project's metadata or build system in pyproject.toml, which include the runtime dependencies, the supported Python versions and the trlc-gui command. No other change shall make one. For a release, the pipeline shall tag the commit with a new version, build the wheel and the source distribution with that version, and upload them to PyPI. Only once PyPI has them shall it make a GitHub release of that version, with the same files."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "What a user installs, and what PyPI says of it, changes only with these, so any other release would be an update with nothing new in it. pyproject.toml also has the development dependencies and the settings of tools, which no user gets, so a change of the file alone isn't enough. README.md is on PyPI's page too, but most of its changes are for developers, so they wait for the next release. The version in pyproject.toml is a placeholder that never changes: the tag has the real one, since only the merge gate changes master (Only_Gate_Changes_Master). Comparing with the latest release, not with the commit before, keeps a change from being lost when its delivery fails. PyPI is where users install from (roadmap decision of 2026-12-18), so a GitHub release must not announce a version that isn't there."
+    derived_from = [Delivery_Pipeline]
+  }
+
+  TRLC_GUI.Requirement Semantic_Version {
+    description = "The version of a release shall be a semantic version (semver.org), higher than every earlier one. The merge gate shall calculate from each change which part of the version it raises: major if it removes an implemented product requirement, minor if it implements one, and otherwise patch. Before 1.0.0, it shall calculate a minor instead of a major. If the gate can't tell whether a removed requirement was implemented, it shall refuse the pull request until its description has a line of Version_Override. A release shall raise the highest part that any change since the latest release calls for, and set the numbers after it to 0."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "The version tells a user how much an update changes. The product requirements, those in requirements/gui.trlc, say what the application does, so a new or a removed one is a sign of a new or a removed feature that a program can see, and nobody has to remember to say it. A requirement that is only filed, with its work still on the roadmap, changes nothing for users, so it isn't implemented yet. A removed one makes a major version since someone may rely on it. In 0.x, semver allows any change, so nothing needs a major version there, and nothing leads to 1.0.0 unless the owner asks for it (Version_Override). Where the calculation is wrong, the author can override it. PyPI accepts each version only once."
+    derived_from = [Release_On_Package_Change, Hosted_Merge_Gate, Requirements_Traceability]
+  }
+
+  TRLC_GUI.Requirement Version_Override {
+    description = "A line 'Release: major', 'Release: minor' or 'Release: patch' in the commit message that a change gets on master shall replace what the gate calculates for that change. The merge gate shall refuse a pull request that asks for a major version this way, unless the owner of the repository both opened it and pushed its newest commit, and that commit's message asks for it too. The gate shall show on the pull request which part will be raised, and whether that was calculated or asked for."
+    kind        = TRLC_GUI.Kind.Constraint
+    priority    = TRLC_GUI.Priority.Must
+    rationale   = "The calculation sees only which requirements there are. A renamed one looks like one removed and one added, and a change to an existing feature can matter more than a patch says, so the author can say otherwise, in the text that is reviewed before the merge. A major version tells users that something may break, and the first one, 1.0.0, that trlc-gui is ready and stable, so only the owner may ask for it. Who opened and pushed a pull request is GitHub's own record, as Owner_Starts_Gate uses it; the author of a commit can be made up. The commit has to ask for it too, since others with write access can edit the description of the owner's pull request, but not what the owner pushed. A major version that is calculated needs no such rule: the owner starts every merge, and sees the result on the pull request."
+    derived_from = [Semantic_Version, Linear_Master, Owner_Starts_Gate]
   }
 }

@@ -38,15 +38,13 @@ def installed(tmp_path_factory):
         pytest.fail("the installability test needs uv on the PATH",
                     pytrace=False)
     where = tmp_path_factory.mktemp("install")
-    # From a copy with a LICENSE of its own: the build needs one, and the
-    # merge gate moves the real one aside
-    # (scripts/unread-by-application-tests).
+    # From a copy, so the build can't write into the checkout.
     source = where / "source"
     source.mkdir()
-    shutil.copy(ROOT / "pyproject.toml", source)
+    for name in ("pyproject.toml", "LICENSE", "README.md"):
+        shutil.copy(ROOT / name, source)
     shutil.copytree(ROOT / "src", source / "src",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    (source / "LICENSE").write_text("A stand-in.\n")
     # uv's own build backend: no network.
     subprocess.run([uv, "build", "--offline", "--wheel", "--quiet",
                     "--out-dir", where / "dist", source],
@@ -81,14 +79,15 @@ def venv_command(installed):
     return venv / "bin" / "trlc-gui"
 
 
-def run(installed, *args):
-    """Run trlc-gui as a user would: by name, from another directory, with
-    only the tool directory and the system's on the PATH."""
+def run(installed, *args, cwd=None):
+    """Run trlc-gui as a user would: by name, from another directory, or
+    else cwd, with only the tool directory and the system's on the PATH."""
     env = {"PATH": os.pathsep.join([str(installed / "bin"), "/usr/bin",
                                     "/bin"])}
-    elsewhere = installed / "elsewhere"
-    elsewhere.mkdir(exist_ok=True)
-    return subprocess.run(["trlc-gui", *args], cwd=elsewhere, env=env,
+    if cwd is None:
+        cwd = installed / "elsewhere"
+        cwd.mkdir(exist_ok=True)
+    return subprocess.run(["trlc-gui", *args], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=60)
 
 
@@ -114,11 +113,26 @@ def test_the_installed_command_shows_its_versions(installed):
                              f"trlc {version('trlc')}\n")
 
 
+def plant_modules(directory, log):
+    """Fill directory with modules named as those trlc-gui imports, which
+    each add their name to log if imported."""
+    for name in ("tkinter.py", "trlc.py", "trlc_gui/__init__.py"):
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"open({str(log)!r}, 'a').write({name + chr(10)!r})\n")
+
+
 def test_the_installed_command_reaches_tkinter(installed):
     # lobster-trace: TRLC_GUI.Command_Line_Launch
+    # lobster-trace: TRLC_GUI.No_Code_From_Current_Directory
     # Past the arguments, with tkinter imported: without a display it can
-    # only say so, which it does without a stack trace.
-    result = run(installed)
+    # only say so, which it does without a stack trace. The modules planted
+    # in the current directory aren't imported.
+    planted, log = installed / "planted", installed / "planted.log"
+    plant_modules(planted, log)
+    result = run(installed, cwd=planted)
+    assert not log.exists(), f"planted modules run: {log.read_text()}"
     assert result.returncode == 1
     assert result.stderr.startswith("trlc-gui: cannot open a window:")
     assert "Traceback" not in result.stderr
