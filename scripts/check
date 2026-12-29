@@ -449,3 +449,5 @@ if [ -n "$skipped" ]; then
 else
     echo "check: all passed"
 fi
+
+# A comment for the trial of skipping tests.
