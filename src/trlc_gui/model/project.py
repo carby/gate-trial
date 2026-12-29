@@ -22,7 +22,7 @@ class DiagnosticKind(enum.Enum):
     CHECK_ERROR = "check error"
     CHECK_WARNING = "check warning"
     ISSUE = "issue"
-    INTERNAL_ERROR = "internal error"
+    INTERNAL_ERROR = "broken on purpose"
 
 
 # How the record list counts each kind (Diagnostic_Counts_In_List). An
